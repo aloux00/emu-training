@@ -32,6 +32,42 @@ router = APIRouter(prefix="/api")
 _SCHEDULE_WRITE_LOCK = threading.Lock()
 
 
+# ---------- 历史课表只读锁 ----------
+# 规则：早于「基准年月」的课表一律禁止修改（改人/改课型/改题目/拖动/删除/生成/发布/反馈）。
+# 基准年月默认取系统当前年月；可用环境变量 EDITABLE_FROM=YYYY-MM 覆盖（如教学年度跨年时固定起始月）。
+# 设为 ALLOW_HISTORY_EDIT=1 可整体关闭本锁（应急补数据用）。
+import os as _os
+
+
+def _editable_base_ym():
+    raw = (_os.environ.get("EDITABLE_FROM") or "").strip()
+    if raw:
+        try:
+            y, m = raw.split("-")[:2]
+            return int(y), int(m)
+        except Exception:
+            pass
+    now = datetime.now()
+    return now.year, now.month
+
+
+def is_history_month(year: int, month: int) -> bool:
+    """目标年月是否属于历史（早于可编辑基准月）。"""
+    if (_os.environ.get("ALLOW_HISTORY_EDIT") or "").strip() in ("1", "true", "yes"):
+        return False
+    by, bm = _editable_base_ym()
+    try:
+        return (int(year), int(month)) < (by, bm)
+    except Exception:
+        return False
+
+
+def guard_not_history(year: int, month: int):
+    if is_history_month(year, month):
+        by, bm = _editable_base_ym()
+        raise HTTPException(403, f"{year}年{month}月属于历史课表（早于可编辑的 {by}年{bm}月），已锁定不可修改")
+
+
 # 统一复用 auth.admin_only，避免两处定义漂移（此前 api.py / auth.py 各有一份相同逻辑）
 admin_only = auth.admin_only
 
@@ -748,10 +784,21 @@ def _py_of(name: str) -> dict:
 
 def _snap_names(x, tmap, smap, gmap):
     """把课时各角色的名字以文本快照存进行内（teacher/main_reader/reviewer/mentor/presenter_name）。
-    名单里的人之后被删除或改名，历史课表仍按快照显示，不会变成空白。"""
+    名单里的人之后被删除或改名，历史课表仍按快照显示，不会变成空白。
+
+    注意：老师表与学生表 id 各自独立、会冲突（如 teacher#22=陈体、student#22=文璐）。
+    主阅查表必须按课型区分：小讲课主阅是老师本人→先查老师表；其余课型主阅是学生→先查学生表，
+    否则快照写成同名 id 的另一张表的人（钉钉推送与课表界面对不上，历史遗留 bug）。
+    """
     x.teacher_name = tmap.get(x.teacher_id, "") if x.teacher_id else ""
-    x.main_reader_name = ((smap.get(x.main_reader_id) or tmap.get(x.main_reader_id) or "")
-                          if x.main_reader_id else "")
+    mid = x.main_reader_id
+    if mid:
+        if getattr(x, "class_type_name", "") == "小讲课":
+            x.main_reader_name = tmap.get(mid) or smap.get(mid) or ""
+        else:
+            x.main_reader_name = smap.get(mid) or tmap.get(mid) or ""
+    else:
+        x.main_reader_name = ""
     x.reviewer_name = tmap.get(x.reviewer_id, "") if x.reviewer_id else ""
     x.mentor_name = tmap.get(x.mentor_id, "") if x.mentor_id else ""
     x.presenter_name = gmap.get(x.presenter_id, "") if x.presenter_id else ""
@@ -842,6 +889,7 @@ def build_history(s):
 
 @router.post("/schedule/generate")
 def generate(payload: dict, _=Depends(auth.staff_only)):
+    guard_not_history(int(payload.get("year", 0)), int(payload.get("month", 0)))
     # 生成课表 = 读规则/轮转状态 + 删旧行 + 写新行，必须整体串行，避免并发互相覆盖
     with _SCHEDULE_WRITE_LOCK:
         return _generate_impl(payload)
@@ -1661,6 +1709,9 @@ def import_schedule(file: UploadFile = File(...), year: int = 0, month: int = 0,
         if not items:
             raise HTTPException(400, "没有可导入的有效数据行" +
                                 ("，请先修正表格（共 %d 处问题）" % len(errors) if errors else ""))
+        # 历史课表只读：导入涉及的任何月份是历史月都拒绝（dry_run 预览仍允许，便于排查）
+        for (y_, m_) in sorted(groups):
+            guard_not_history(y_, m_)
 
         for (y_, m_) in sorted(groups):
             ctx_ = mctx[(y_, m_)]
@@ -1716,16 +1767,32 @@ def import_schedule(file: UploadFile = File(...), year: int = 0, month: int = 0,
 
 @router.put("/schedule/{sid}")
 def upd_session(sid: int, payload: dict, _=Depends(auth.staff_only)):
+    """修改单节课。支持改人、改课型、改节次/日期/周次（供手工调整与拖动排序）。
+
+    注意：课型变化时的「主阅重置」由前端按规则计算后一并提交 main_reader_id，
+    后端不擅自改写角色，避免与前端显式选择打架。
+    """
     with Session(db.engine) as s:
         d = s.get(models.ClassSession, sid)
         if not d:
             raise HTTPException(404)
-        for k in ("teacher_id", "main_reader_id", "reviewer_id", "mentor_id", "presenter_id", "date"):
+        guard_not_history(d.year, d.month)
+        for k in ("teacher_id", "main_reader_id", "reviewer_id", "mentor_id", "presenter_id"):
             if k in payload:
-                if k == "date":
-                    setattr(d, k, str(payload[k]))
-                else:
-                    setattr(d, k, int(payload[k]))
+                setattr(d, k, int(payload[k]))
+        if "date" in payload:
+            d.date = str(payload["date"])
+        if "slot" in payload:
+            slot = int(payload["slot"])
+            if slot < 1 or slot > 20:
+                raise HTTPException(400, "节次需在 1~20 之间")
+            d.slot = slot
+        if "week_index" in payload:
+            d.week_index = max(0, int(payload["week_index"]))
+        if "class_type_name" in payload:
+            d.class_type_name = str(payload["class_type_name"] or "")
+        if "class_type_id" in payload:
+            d.class_type_id = int(payload["class_type_id"])
         if "topic" in payload:
             d.topic = str(payload["topic"] or "")
         # 角色变动后刷新名字快照（历史课表不因名单删除而变空白）
@@ -1736,6 +1803,66 @@ def upd_session(sid: int, payload: dict, _=Depends(auth.staff_only)):
         s.add(d); s.commit(); s.refresh(d); return d.dict()
 
 
+@router.post("/schedule/swap")
+def swap_sessions(payload: dict, _=Depends(auth.staff_only)):
+    """交换两节课的位置（date/slot/week_index 整体对调），供表格拖动排序调用。
+
+    只允许同一年月的课互换，避免跨月数据错乱。整个过程在写锁内完成，
+    与 generate/publish/delete 串行，防止拖动时课表被并发重建。
+    """
+    a_id = int(payload.get("a") or 0)
+    b_id = int(payload.get("b") or 0)
+    if not a_id or not b_id or a_id == b_id:
+        raise HTTPException(400, "需要两节不同的课")
+    with _SCHEDULE_WRITE_LOCK:
+        with Session(db.engine) as s:
+            a = s.get(models.ClassSession, a_id)
+            b = s.get(models.ClassSession, b_id)
+            if not a or not b:
+                raise HTTPException(404, "课次不存在")
+            if (a.year, a.month) != (b.year, b.month):
+                raise HTTPException(400, "不能跨月交换课程位置")
+            guard_not_history(a.year, a.month)
+            a.date, b.date = b.date, a.date
+            a.slot, b.slot = b.slot, a.slot
+            a.week_index, b.week_index = b.week_index, a.week_index
+            s.add(a); s.add(b); s.commit()
+            s.refresh(a); s.refresh(b)
+            return {"ok": True, "a": a.dict(), "b": b.dict()}
+
+
+@router.post("/schedule/refresh-snapshots")
+def refresh_snapshots(payload: dict, _=Depends(auth.staff_only)):
+    """重算某月所有课次的名字快照（修复历史遗留的坏快照，如老师/学生 id 冲突写错主阅名）。
+
+    这是数据一致性修复，不改任何课次安排/id/日期，因此不受历史月只读锁限制——
+    历史月份如果发现快照错乱，也应当能靠此接口修好。
+    """
+    year = int(payload.get("year", 0)); month = int(payload.get("month", 0))
+    if not year or not month:
+        raise HTTPException(400, "请指定年份和月份")
+    with _SCHEDULE_WRITE_LOCK:
+        with Session(db.engine) as s:
+            tmap = {t.id: t.name for t in s.exec(select(models.Teacher)).all()}
+            smap = {t.id: t.name for t in s.exec(select(models.Student)).all()}
+            gmap = {g.id: g.name for g in s.exec(select(models.Graduate)).all()}
+            rows = s.exec(select(models.ClassSession)
+                          .where(models.ClassSession.year == year,
+                                 models.ClassSession.month == month)).all()
+            fixed = 0
+            for x in rows:
+                before = (x.teacher_name, x.main_reader_name, x.reviewer_name,
+                          x.mentor_name, x.presenter_name)
+                _snap_names(x, tmap, smap, gmap)
+                after = (x.teacher_name, x.main_reader_name, x.reviewer_name,
+                         x.mentor_name, x.presenter_name)
+                if before != after:
+                    fixed += 1
+                    s.add(x)
+            s.commit()
+            return {"ok": True, "rows": len(rows), "fixed": fixed}
+
+
 @router.delete("/schedule/{sid}")
 def del_session(sid: int, _=Depends(auth.admin_only)):
     """删除单节课安排"""
@@ -1743,6 +1870,7 @@ def del_session(sid: int, _=Depends(auth.admin_only)):
         d = s.get(models.ClassSession, sid)
         if not d:
             raise HTTPException(404)
+        guard_not_history(d.year, d.month)
         s.delete(d); s.commit()
         return {"ok": True, "deleted": 1}
 
@@ -1750,6 +1878,7 @@ def del_session(sid: int, _=Depends(auth.admin_only)):
 @router.delete("/schedule")
 def clear_schedule(year: int, month: int, _=Depends(auth.admin_only)):
     """删除某月整份课表（草稿或已发布），用于推倒重排"""
+    guard_not_history(year, month)
     with Session(db.engine) as s:
         rows = s.exec(select(models.ClassSession)
                       .where(models.ClassSession.year == year,
@@ -1764,6 +1893,7 @@ def clear_schedule(year: int, month: int, _=Depends(auth.admin_only)):
 @router.post("/schedule/publish")
 def publish(payload: dict, _=Depends(auth.staff_only)):
     year = int(payload["year"]); month = int(payload["month"])
+    guard_not_history(year, month)
     with Session(db.engine) as s:
         sessions = s.exec(select(models.ClassSession)
                           .where(models.ClassSession.year == year, models.ClassSession.month == month)).all()
@@ -1788,6 +1918,12 @@ def publish(payload: dict, _=Depends(auth.staff_only)):
         pushed = note.startswith("钉钉推送成功")
         # 同步推送到其他钉钉群（后台启用中的群）
         extra_push = [{"name": n, "note": t} for n, t in push_extra_groups(s, text, buttons)]
+        # 发布后向本月课表内老师 + 研究生汇报人发送私信（待填清单 + 机器人简短用法）
+        try:
+            dm_note = dm_help_after_publish(s, cfg, year, month, sessions,
+                                             teacher_objs, _load_rules(s))
+        except Exception as e:
+            dm_note = "钉钉私信异常：" + str(e)[:120]
         # 自动为参与者创建钉钉待办提醒（需配置企业应用并启用）
         todo_note = ""
         try:
@@ -1804,6 +1940,7 @@ def publish(payload: dict, _=Depends(auth.staff_only)):
             cal_note = "钉钉日程同步异常：" + str(e)[:120]
         return {"ok": True, "count": len(sessions), "configured": configured,
                 "pushed": pushed, "dingtalk": note, "extra_push": extra_push,
+                "dm_note": dm_note,
                 "todo_note": todo_note, "calendar_note": cal_note}
 
 
@@ -1818,10 +1955,15 @@ def build_dingtalk_text(year, month, sessions, teachers, students, grads=None):
             lines.append(line)
             continue
         t = getattr(x, "teacher_name", "") or teachers.get(x.teacher_id, "")
-        # 主阅：小讲课=老师本人（教师名册），其余课型=学生名册
-        m = (getattr(x, "main_reader_name", "")
-             or (teachers.get(x.main_reader_id, "") if x.class_type_name == "小讲课"
-                 else students.get(x.main_reader_id, "")))
+        # 主阅兜底：小讲课=老师本人（教师名册优先），其余课型=学生名册优先。
+        # 老师/学生 id 会冲突，查表顺序必须与 _snap_names / 前端 mainName 一致，
+        # 否则快照缺失时会取到同名 id 的另一张表的人（钉钉与课表界面显示不一致）。
+        if getattr(x, "main_reader_name", ""):
+            m = x.main_reader_name
+        elif x.class_type_name == "小讲课":
+            m = teachers.get(x.main_reader_id, "") or students.get(x.main_reader_id, "")
+        else:
+            m = students.get(x.main_reader_id, "") or teachers.get(x.main_reader_id, "")
         r = getattr(x, "reviewer_name", "") or teachers.get(x.reviewer_id, "")
         line = f"- {x.date} 第{x.slot}节 【{x.class_type_name}】老师:{t} 主阅:{m} 评审:{r}"
         if x.mentor_id:
@@ -1881,7 +2023,7 @@ def _sign_url(url: str, secret: str) -> str:
     return "%s%stimestamp=%s&sign=%s" % (url, sep, ts, sign)
 
 
-def _send_robot(obj, text, buttons=None):
+def _send_robot_raw(obj, text, buttons=None):
     """向一个群机器人发送消息。obj 需有 webhook_url / secret / keywords 属性
     （DingTalkConfig 或 DingTalkWebhook 均可）。返回结果说明。"""
     url = (getattr(obj, "webhook_url", "") or "").strip()
@@ -1910,6 +2052,20 @@ def _send_robot(obj, text, buttons=None):
             return "钉钉推送成功: " + body[:80]
     except Exception as e:
         return "钉钉推送失败: " + str(e)[:150]
+
+
+def _send_robot(obj, text, buttons=None):
+    """发送并在 dingtalk_push.log 留痕（群名 + Webhook 尾号 + 结果），失败时便于回溯原因。"""
+    res = _send_robot_raw(obj, text, buttons)
+    try:
+        name = getattr(obj, "name", "") or "主群"
+        tail = ((getattr(obj, "webhook_url", "") or "")[-8:])
+        with open("dingtalk_push.log", "a", encoding="utf-8") as f:
+            f.write("%s [%s/...%s] %s\n" % (
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S"), name, tail, res))
+    except Exception:
+        pass
+    return res
 
 
 def send_dingtalk(cfg, text, buttons=None):
@@ -2127,6 +2283,108 @@ def dt_dm_brief(s, teacher, items, rules, year=None, month=None):
             "已填过的课如需修改，回复「改 12-03 新课程名」。\n"
             "查看全部：回复「列表」")
     return "\n".join([head, ""] + lines + [proxy_note, tail])
+
+
+# 发布后自动私信给课表内老师 / 汇报人的「简短用法」
+_DM_TEACHER_USAGE = (
+    "【机器人用法】\n"
+    "· 列表 —— 本人待填报的课\n"
+    "· 12-03 课程名 —— 给当天课填课程名（也支持 12月3日、12.3）\n"
+    "· 改 12-03 新课程名 —— 修改已填的课程名\n"
+    "· 课表 12月 / 本周 / 下周 —— 查本人课程\n"
+    "· 帮助 —— 查看全部指令")
+
+_DM_GRAD_USAGE = (
+    "【机器人用法】\n"
+    "· 列表 —— 本人待填报题目的汇报\n"
+    "· 12-03 题目 —— 填报当天汇报的题目\n"
+    "· 改 12-03 新题目 —— 修改已填题目\n"
+    "· 帮助 —— 查看全部指令")
+
+
+def _dm_teacher_text(t, items, rules, year, month):
+    """老师私信：有待填课程 → 清单+用法；没有 → 仅用法。"""
+    if items:
+        return dt_dm_brief(None, t, items, rules, year, month)
+    return ("%s老师，您好。\n%d年%d月课表中没有需要您填报的课程名。\n\n%s"
+            % (t.name or "老师", year, month, _DM_TEACHER_USAGE))
+
+
+def _dm_grad_text(g, rows, rules, year, month):
+    """研究生汇报人私信：待填题目清单 + 简短用法（无待填也发用法）。"""
+    name = g.name or "同学"
+    if rows:
+        lines = []
+        for i, x in enumerate(rows, 1):
+            t_ = _fmt_hhmm(_course_time(x.class_type_name, x.month, rules) or "17:30")
+            wd = "周" + "一二三四五六日"[datetime.fromisoformat(x.date).weekday()]
+            lines.append("%d. %s %s %s【研究生汇报】题目未填" % (i, x.date[5:], wd, t_))
+        head = "%s，您好！\n%d年%d月您有 %d 场研究生汇报待填题目：" % (name, year, month, len(rows))
+        return "\n".join([head] + lines + ["", _DM_GRAD_USAGE])
+    return ("%s，您好！\n%d年%d月您没有待填题目的研究生汇报。\n\n%s"
+            % (name, year, month, _DM_GRAD_USAGE))
+
+
+def dm_help_after_publish(s, cfg, year, month, sessions, teachers, rules):
+    """发布并推送后，给本月课表涉及的老师（讲课/评审/指导/小讲课主阅）和研究生汇报人
+    逐个发钉钉私信：本人待填清单 + 机器人简短用法。返回汇总说明。"""
+    if not cfg or not cfg.app_key or not cfg.app_secret:
+        return "钉钉私信：未配置企业应用 AppKey/AppSecret，跳过"
+    # 本月涉及的老师（注意主阅只在小讲课时才是老师，其他课型主阅是学生 id，不能混入）
+    tids = set()
+    for x in sessions:
+        for tid in (x.teacher_id, x.reviewer_id, x.mentor_id):
+            if tid:
+                tids.add(tid)
+        if x.class_type_name == "小讲课" and x.main_reader_id:
+            tids.add(x.main_reader_id)
+    # 待填清单：一节课只归唯一责任人，口径与「单聊待填清单」一致
+    buckets = {}
+    for x in sessions:
+        if (x.topic or "").strip():
+            continue
+        owner, role, proxy = session_owner(x, teachers)
+        if owner:
+            buckets.setdefault(owner.id, []).append((x, role, proxy))
+    grads = {g.id: g for g in s.exec(select(models.Graduate)).all()}
+    presenter_ids = set()
+    gbuckets = {}
+    for x in sessions:
+        if x.class_type_name == "研究生汇报" and x.presenter_id and x.presenter_id in grads:
+            presenter_ids.add(x.presenter_id)
+            if not (x.topic or "").strip():
+                gbuckets.setdefault(x.presenter_id, []).append(x)
+    try:
+        token = _dt_access_token(cfg)
+    except Exception as e:
+        return "钉钉私信失败：获取 access_token 出错 " + str(e)[:100]
+    targets = [("teacher", teachers[tid]) for tid in sorted(tids) if tid in teachers]
+    targets += [("grad", grads[gid]) for gid in sorted(presenter_ids)]
+    sent, failed, skipped, seen = [], [], [], set()
+    for kind, obj in targets:
+        phone = (obj.phone or "").strip()
+        if not _PHONE_RE.match(phone):
+            skipped.append(obj.name or "")
+            continue
+        try:
+            uid = _dt_userid(token, phone)
+            if uid in seen:
+                continue
+            seen.add(uid)
+            if kind == "teacher":
+                text = _dm_teacher_text(obj, buckets.get(obj.id, []), rules, year, month)
+            else:
+                text = _dm_grad_text(obj, gbuckets.get(obj.id, []), rules, year, month)
+            _dt_send_dm(cfg, token, uid, text)
+            sent.append(obj.name or "")
+        except Exception as e:
+            failed.append("%s(%s)" % (obj.name or "", str(e)[:80]))
+    note = "钉钉私信：已发 %d 人" % len(sent)
+    if failed:
+        note += "，失败 %d 人（%s）" % (len(failed), "；".join(failed[:3]))
+    if skipped:
+        note += "，%d 人未登记手机号跳过" % len(skipped)
+    return note
 
 
 def _dt_union_id(token: str, mobile: str) -> str:
@@ -2779,6 +3037,7 @@ def save_feedback(payload: dict, _=Depends(auth.get_current_user)):
     year = int(payload.get("year", 0)); month = int(payload.get("month", 0))
     if not year or not month:
         raise HTTPException(status_code=400, detail="请指定年份和月份")
+    guard_not_history(year, month)
     items = payload.get("items") or []
     with Session(db.engine) as s:
         existing = {f.kind: f for f in s.exec(select(models.MonthlyFeedback)
@@ -3228,17 +3487,21 @@ def save_my_course(payload: dict):
         if not t:
             raise HTTPException(404, "链接无效、已过期或已重置，请联系教务重新获取")
         saved = 0
+        skipped_history = 0
         for it in items:
             x = s.get(models.ClassSession, int(it.get("id", 0)))
             if not x:
                 continue
             if x.teacher_id != t.id:
                 continue  # 题目只允许讲课老师本人填写
+            if is_history_month(x.year, x.month):
+                skipped_history += 1   # 历史课表只读：填报题目也拒绝
+                continue
             x.topic = str(it.get("topic") or "").strip()[:100]
             s.add(x)
             saved += 1
         s.commit()
-        return {"ok": True, "saved": saved}
+        return {"ok": True, "saved": saved, "skipped_history": skipped_history}
 
 
 # ---------- DASHBOARD ----------

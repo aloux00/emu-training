@@ -286,6 +286,13 @@ select.input{padding:6px 8px;height:auto;min-height:38px;line-height:1.35;}
 .sch-board td.cell-td{position:relative;cursor:pointer;min-width:174px;}
 .sch-board td.cell-td:hover{background:#f6faff;}
 .sch-board td.cell-td.hl{background:#fff8e1;}
+.sch-board td.cell-td.locked{cursor:default;}
+.sch-board td.cell-td.locked:hover{background:transparent;}
+.sch-board td.cell-td[draggable="true"]{cursor:grab;}
+.sch-board td.cell-td[draggable="true"]:active{cursor:grabbing;}
+.sch-board td.cell-td.dragging{opacity:.4;}
+.sch-board td.cell-td.dragover{background:#e3f0ff;box-shadow:inset 0 0 0 2px #185FA5;}
+.sch-board td.cell-td.dragover::after{content:'放开以移动/对调';position:absolute;top:2px;right:4px;font-size:10px;color:#185FA5;background:#e3f0ff;padding:0 4px;border-radius:3px;pointer-events:none;}
 /* 就地编辑浮层已 Teleport 到 body（.cell-float），不再受本表格滚动区域影响 */
 .sch-board .tag{font-size:12px;padding:2px 9px;}
 .cap{display:inline-block;font-size:10.5px;line-height:1;padding:3px 6px;border-radius:9px;background:#f1f5f9;color:#a8b3c2;font-weight:500;cursor:default;user-select:none;}
@@ -1058,7 +1065,10 @@ const Rules = {
     function syncSeqLen(){
       const n = Number(f.slots_per_day) || 0;
       const arr = seqText.value.slice(0, Math.max(n,0));
-      while (arr.length < n) arr.push(arr.length === 0 ? '小讲课' : (arr.length === 2 ? '研究生汇报' : ''));
+      // 补齐默认序列（与 rules.DEFAULT_RULES 一致）：第1节小讲课、第2节教学阅片,病例讨论、第3节研究生汇报。
+      // 以前第3节补空串，导致「节次数改2再改回3」后研究生汇报序列丢失、重新生成再无第3节。
+      const DEFAULTS = ['小讲课', '教学阅片,病例讨论', '研究生汇报', '', '', ''];
+      while (arr.length < n) arr.push(DEFAULTS[arr.length] !== undefined ? DEFAULTS[arr.length] : '');
       seqText.value = arr;
     }
     function load(){
@@ -1129,21 +1139,25 @@ const ScheduleGenerate = {
       <select class="input" style="width:90px" v-model="month">
         <option v-for="m in 12" :value="m">{{ m }}月</option>
       </select>
-      <button class="btn" @click="gen">生成草稿</button>
-      <button class="btn btn-ghost" @click="pickImport" title="按模板 Excel 导入/覆盖某月课表（支持 .xlsx / .csv）">导入 Excel</button>
+      <button class="btn" @click="gen" :disabled="isHistory" :title="isHistory?'历史课表已锁定，不可重新生成':''">生成草稿</button>
+      <button class="btn btn-ghost" @click="pickImport" :disabled="isHistory" title="按模板 Excel 导入/覆盖某月课表（支持 .xlsx / .csv）">导入 Excel</button>
       <button class="btn btn-ghost" @click="dlTemplate" title="下载课表导入模板（含课程类型、教师、学生可选值）">下载导入模板</button>
       <input ref="impInput" type="file" accept=".xlsx,.xlsm,.csv" style="display:none" @change="onImportFile"/>
-      <button class="btn btn-ghost" @click="publish" v-if="sessions.length" :disabled="publishing">{{ publishing ? '发布中…' : '发布并推送钉钉' }}</button>
+      <button class="btn btn-ghost" @click="publish" v-if="sessions.length" :disabled="publishing || isHistory" :title="isHistory?'历史课表已锁定，不可再发布':''">{{ publishing ? '发布中…' : '发布并推送钉钉' }}</button>
       <button class="btn btn-ghost" @click="exportExcel" v-if="sessions.length">导出Excel</button>
       <button class="btn btn-ghost" @click="exportYear" title="导出本年所有月份的课表（一个工作表按月分块，可直接改完再导入）">导出全年</button>
       <button class="btn btn-ghost" @click="printPage" v-if="sessions.length">打印</button>
-      <template v-if="isAdmin"><button v-if="sessions.length" class="btn btn-ghost" style="color:#c0392b;border-color:#c0392b" @click="delMonth">删除本月课表</button></template>
+      <button class="btn" @click="refreshSnaps" v-if="sessions.length" title="保存并刷新快照：按当前名单重算本月所有课程的名字，让页面显示与钉钉推送保持一致">保存</button>
+      <template v-if="isAdmin"><button v-if="sessions.length && !isHistory" class="btn btn-ghost" style="color:#c0392b;border-color:#c0392b" @click="delMonth">删除本月课表</button></template>
       <button class="btn btn-ghost" @click="goRules">排课规则</button>
       <span v-if="sessions.length" style="display:inline-flex;margin-left:4px">
         <button class="seg-btn" :class="{on:view==='table'}" @click="view='table'">表格</button>
         <button class="seg-btn" :class="{on:view==='card'}" @click="view='card'">卡片</button>
       </span>
       <span class="muted">{{ note }}</span>
+    </div>
+    <div v-if="isHistory" class="banner banner-warn" style="margin-bottom:8px">
+      🔒 {{ year }}年{{ month }}月为历史课表（早于可编辑月份 {{ editableBaseText }}），已锁定为只读：不可生成、发布、改人、改课型、拖动或删除。如需修改，请到「排课规则」调整可编辑起始月，或由管理员设置 ALLOW_HISTORY_EDIT=1。
     </div>
     <div v-if="pubMsg" class="banner" :class="'banner-'+pubMsg.type">
       <span>{{ pubMsg.text }}</span>
@@ -1161,12 +1175,18 @@ const ScheduleGenerate = {
             <tbody>
               <tr v-for="row in gridRows" :key="row.date">
                 <td class="name">
-                  <input type="date" class="input sch-date" :value="row.date" @change="setRowDate(row, $event.target.value)"/>
+                  <input type="date" class="input sch-date" :value="row.date" :disabled="isHistory" @change="setRowDate(row, $event.target.value)"/>
                   <span class="g">第{{row.week_index}}周 · {{row.wd}}</span>
                 </td>
                 <td v-for="n in slotCount" :key="row.date+'-'+n" class="cell-td"
-                    :class="{hl: isHl(row,n)}" title="点击编辑这一节"
-                    @click="openCell(row, n, $event)">
+                    :class="{hl: isHl(row,n), dragover: dragOverCell && dragOverCell.date===row.date && dragOverCell.n===n, dragging: dragCell && dragCell.date===row.date && dragCell.n===n, locked: isHistory}"
+                    :draggable="!isHistory && !!cellAt(row,n)" :title="isHistory?'历史课表只读':'点击编辑 · 拖动调整顺序'"
+                    @click="openCell(row, n, $event)"
+                    @dragstart="onDragStart($event, row, n)"
+                    @dragover.prevent="onDragOver($event, row, n)"
+                    @dragleave="onDragLeave($event, row, n)"
+                    @drop.prevent="onDrop($event, row, n)"
+                    @dragend="onDragEnd">
                   <template v-if="cellAt(row,n)">
                     <!-- 研究生汇报：只有汇报人 + 题目 -->
                     <template v-if="isGrad(cellAt(row,n))">
@@ -1181,6 +1201,12 @@ const ScheduleGenerate = {
                       <teleport to="body">
                         <div v-if="isEditing(row,n)" class="cell-pop cell-float" @click.stop>
                           <div class="cp-hd">{{row.date}} 第{{n}}节 · 研究生汇报</div>
+                          <label>课型
+                            <select class="input" :value="cellAt(row,n).class_type_name"
+                              @change="setClassType(cellAt(row,n), $event.target.value)">
+                              <option v-for="ct in classTypes" :key="ct.id" :value="ct.name">{{ct.name}}</option>
+                            </select>
+                          </label>
                           <label>汇报人
                             <person-picker :options="gradPick" :model-value="cellAt(row,n).presenter_id"
                               @pick="v => setPresenter(cellAt(row,n), v)" placeholder="研究生姓名/编号"/>
@@ -1188,7 +1214,7 @@ const ScheduleGenerate = {
                           <label>题目
                             <input class="input" :value="cellAt(row,n).topic" @change="setTopic(cellAt(row,n), $event)" placeholder="本次汇报题目"/>
                           </label>
-                          <div class="cp-ft"><a v-if="isAdmin" class="del" @click="delCell(cellAt(row,n))">删除这一节</a><a @click="cellEdit=null">关闭</a></div>
+                          <div class="cp-ft"><a v-if="isAdmin && !isHistory" class="del" @click="delCell(cellAt(row,n))">删除这一节</a><a @click="cellEdit=null">关闭</a></div>
                         </div>
                       </teleport>
                     </template>
@@ -1204,8 +1230,14 @@ const ScheduleGenerate = {
                       <span class="sc-role"><span class="lab">指导</span><span class="val" :class="{none: !cellAt(row,n).mentor_id}">{{ cellAt(row,n).mentor_id ? roleName(cellAt(row,n),'mentor_id') : '—' }}</span></span>
                     </div>
                     <teleport to="body">
-                    <div v-if="isEditing(row,n)" class="cell-pop cell-float" @click.stop>
+                      <div v-if="isEditing(row,n)" class="cell-pop cell-float" @click.stop>
                       <div class="cp-hd">{{row.date}} 第{{n}}节 · {{cellAt(row,n).class_type_name}}</div>
+                      <label>课型
+                        <select class="input" :value="cellAt(row,n).class_type_name"
+                          @change="setClassType(cellAt(row,n), $event.target.value)">
+                          <option v-for="ct in classTypes" :key="ct.id" :value="ct.name">{{ct.name}}</option>
+                        </select>
+                      </label>
                       <label>老师
                         <person-picker :options="teacherPick" :model-value="cellAt(row,n).teacher_id"
                           @pick="v => setTeacherId(cellAt(row,n), v)" placeholder="老师姓名/工号/首字母"/>
@@ -1223,7 +1255,7 @@ const ScheduleGenerate = {
                         <person-picker :options="mentorPick" :model-value="cellAt(row,n).mentor_id" allow-empty
                           @pick="v => setFieldId(cellAt(row,n),'mentor_id', v)" placeholder="指导姓名/工号/首字母"/>
                       </label>
-                      <div class="cp-ft"><a v-if="isAdmin" class="del" @click="delCell(cellAt(row,n))">删除这一节</a><a @click="cellEdit=null">关闭</a></div>
+                      <div class="cp-ft"><a v-if="isAdmin && !isHistory" class="del" @click="delCell(cellAt(row,n))">删除这一节</a><a @click="cellEdit=null">关闭</a></div>
                     </div>
                     </teleport>
                     </template>
@@ -1278,7 +1310,7 @@ const ScheduleGenerate = {
       <div class="week" v-for="g in grouped" :key="year+'-'+month+'-'+g.week_index">
         <div class="week-head">
           <span class="wk">第{{ g.week_index || 0 }}周</span>
-          <input type="date" class="input wk-date" :value="g.date" @change="setWeekDate(g, $event.target.value)" title="如遇节假日可改为补讲日期"/>
+          <input type="date" class="input wk-date" :value="g.date" :disabled="isHistory" @change="setWeekDate(g, $event.target.value)" title="如遇节假日可改为补讲日期"/>
           <span class="muted">第1/2节横向排列 · 选择人时可直接输入姓名/工号/拼音首字母</span>
         </div>
         <div class="slots-row">
@@ -1286,7 +1318,7 @@ const ScheduleGenerate = {
             <div class="slot-head">
               <span class="type" :class="typeClass(s.class_type_name)">{{ s.class_type_name }}</span>
               <span class="muted">第{{ s.slot }}节</span>
-              <a v-if="isAdmin" style="margin-left:auto;font-size:11px;color:#c0392b;cursor:pointer" @click="delCell(s)">删除</a>
+              <a v-if="isAdmin && !isHistory" style="margin-left:auto;font-size:11px;color:#c0392b;cursor:pointer" @click="delCell(s)">删除</a>
             </div>
             <div class="role-grid" v-if="isGrad(s)">
               <div class="role-cell">
@@ -1427,6 +1459,7 @@ const ScheduleGenerate = {
     const year = ref(2026);
     const month = ref(11);
     const sessions = ref([]);
+    const classTypes = ref([]);        // 课型库 [{id,name}] —— 编辑浮层课型下拉 + 拖动改课型用
     const teachersMap = ref({});
     const studentsMap = ref({});
     const gradMap = ref({});           // 研究生 id → 姓名
@@ -1482,6 +1515,9 @@ const ScheduleGenerate = {
       http.get('/graduates').then(r => {                    // 研究生名册：第三节汇报人
         gradOpts.value = (r.data || []).map(g => ({ id: g.id, name: g.name, sub: g.grad_id }));
       }).catch(() => {});
+      http.get('/classtypes').then(r => {                   // 课型库：编辑浮层课型下拉
+        classTypes.value = (r.data || []).map(c => ({ id: c.id, name: c.name }));
+      }).catch(() => {});
       loadFeedback();
       loadStats();
     }
@@ -1496,6 +1532,7 @@ const ScheduleGenerate = {
       }).catch(() => { fbRows.value = []; });
     }
     function saveFeedback() {
+      if (isHistory.value) return;
       fbSaving.value = true;
       fbMsg.value = { type:'info', text:'正在保存反馈…' };
       const items = fbRows.value.map(f => {
@@ -1557,6 +1594,19 @@ const ScheduleGenerate = {
       sessions.value.forEach(s => { if ((s.slot || 1) > n) n = s.slot; });
       return n;
     });
+    // ---- 历史月只读：与后端 is_history_month 同一规则（早于基准月=历史，基准默认系统当前月）----
+    const editableBase = computed(() => {
+      const cfg = (window.EDITABLE_FROM || '').trim();
+      if (/^\d{4}-\d{1,2}$/.test(cfg)) { const [y,m] = cfg.split('-').map(Number); return [y, m]; }
+      const d = new Date(); return [d.getFullYear(), d.getMonth() + 1];
+    });
+    const editableBaseText = computed(() => editableBase.value[0] + '年' + editableBase.value[1] + '月');
+    const isHistory = computed(() => {
+      if (String(window.ALLOW_HISTORY_EDIT || '') === '1') return false;
+      const y = Number(year.value), m = Number(month.value);
+      const by = editableBase.value[0], bm = editableBase.value[1];
+      return y < by || (y === by && m < bm);
+    });
     const WD = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
     const gridRows = computed(() => {
       const m = {};
@@ -1579,6 +1629,8 @@ const ScheduleGenerate = {
       return !!(cellEdit.value && s && cellEdit.value.id === s.id);
     }
     function openCell(row, n, ev) {
+      if (isHistory.value) return;                          // 历史课表只读
+      if (Date.now() - lastDropAt < 300) return;            // 拖动刚结束，不弹编辑浮层
       const s = row.slots[n];
       if (!s) { cellEdit.value = null; return; }
       if (cellEdit.value && cellEdit.value.id === s.id) { cellEdit.value = null; return; }  // 再点一次收起
@@ -1633,15 +1685,47 @@ const ScheduleGenerate = {
     }
     // ---- 人员选择器（可输入筛选/粘贴）回调：直接拿到 id ----
     function setTeacherId(s, id) {
-      if (!s) return;
+      if (isHistory.value || !s) return;
       s.teacher_id = id;
       if (s.class_type_name === '小讲课') s.main_reader_id = id;
       upd(s);
     }
     function setFieldId(s, key, id) {
-      if (!s) return;
+      if (isHistory.value || !s) return;
       s[key] = id;
       upd(s);
+    }
+    // ---- 改课型：按新类型重置主阅（小讲课=老师本人；其余清空待选），一并提交后端 ----
+    function setClassType(s, name) {
+      if (isHistory.value || !s || !name || s.class_type_name === name) return;
+      const ct = classTypes.value.find(c => c.name === name);
+      s.class_type_name = name;
+      if (ct) s.class_type_id = ct.id;
+      if (name === '小讲课') {
+        s.main_reader_id = s.teacher_id;                    // 小讲课主阅=讲课老师本人
+        s.presenter_id = 0;
+      } else if (name === '研究生汇报') {
+        s.main_reader_id = 0;
+        // 汇报人保留现状：从其他课型转来时若无汇报人，用户可在浮层里补选
+      } else {
+        s.main_reader_id = 0;                               // 病例讨论/教学阅片：主阅改由学生担任，清空待选
+        s.presenter_id = 0;
+      }
+      cellEdit.value = null;                                // 课型变了，浮层里的字段结构不同，先收起
+      const d = { class_type_name: name, class_type_id: s.class_type_id || 0,
+                  main_reader_id: s.main_reader_id, presenter_id: s.presenter_id,
+                  teacher_id: s.teacher_id, reviewer_id: s.reviewer_id, mentor_id: s.mentor_id };
+      http.put('/schedule/' + s.id, d).then(res => {
+        const r = res && res.data;
+        if (r) ['teacher_name','main_reader_name','reviewer_name','mentor_name','presenter_name'].forEach(k => {
+          if (k in r) s[k] = r[k];
+        });
+        note.value = '已改为「' + name + '」' + (name !== '小讲课' ? '，请记得补选学生主阅' : '');
+        loadStats();
+      }).catch(e => {
+        note.value = '改课型失败：' + ((e.response && e.response.data && e.response.data.detail) || e.message);
+        load();                                             // 失败回滚显示
+      });
     }
     // ---- 研究生汇报（只有汇报人 + 题目）----
     const GRAD_TYPE = '研究生汇报';
@@ -1649,15 +1733,17 @@ const ScheduleGenerate = {
     function gradName(id) { return gradMap.value[id] || ''; }
     const gradPick = computed(() => gradOpts.value);
     function setPresenter(s, id) {
-      if (!s) return;
+      if (isHistory.value || !s) return;
       s.presenter_id = id;
-      http.put('/schedule/' + s.id, { presenter_id: id }).catch(() => {});
+      http.put('/schedule/' + s.id, { presenter_id: id })
+        .then(res => applySnap(s, res && res.data)).catch(() => {});
     }
     function setTopic(s, ev) {
-      if (!s) return;
+      if (isHistory.value || !s) return;
       const v = ev.target.value || '';
       s.topic = v;
       http.put('/schedule/' + s.id, { topic: v })
+        .then(res => applySnap(s, res && res.data))
         .catch(e => { note.value = '题目保存失败：' + ((e.response && e.response.data && e.response.data.detail) || e.message); });
     }
     // 选择器数据源：老师带工号与负荷徽标，学生仅姓名/学号；均附拼音首字母/全拼
@@ -1676,7 +1762,7 @@ const ScheduleGenerate = {
       return !c || c.can_mentor !== false;
     }));
     function setRowDate(row, val) {
-      if (!val) return;
+      if (isHistory.value || !val) return;
       Object.keys(row.slots).forEach(k => {
         const s = row.slots[k];
         s.date = val;
@@ -1684,6 +1770,59 @@ const ScheduleGenerate = {
           reviewer_id: s.reviewer_id, mentor_id: s.mentor_id, date: val });
       });
       load();
+    }
+    // ---- 拖动排序：同天换节次 / 跨天跨周移动；目标格有课则两节对调 ----
+    const dragCell = ref(null);         // 被拖的格 {date, n, id}
+    const dragOverCell = ref(null);     // 当前悬停的目标格 {date, n}
+    let lastDropAt = 0;                 // 拖动刚结束的瞬间抑制 click，避免误弹编辑浮层
+    function onDragStart(ev, row, n) {
+      if (isHistory.value) { ev.preventDefault(); return; }
+      const s = cellAt(row, n);
+      if (!s) { ev.preventDefault(); return; }
+      dragCell.value = { date: row.date, n: n, id: s.id };
+      if (ev.dataTransfer) {
+        ev.dataTransfer.effectAllowed = 'move';
+        try { ev.dataTransfer.setData('text/plain', String(s.id)); } catch (e) {}
+      }
+    }
+    function onDragOver(ev, row, n) {
+      if (isHistory.value || !dragCell.value) return;
+      dragOverCell.value = { date: row.date, n: n };
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+    }
+    function onDragLeave(ev, row, n) {
+      if (dragOverCell.value && dragOverCell.value.date === row.date && dragOverCell.value.n === n) {
+        dragOverCell.value = null;
+      }
+    }
+    function onDragEnd() { dragCell.value = null; dragOverCell.value = null; }
+    function onDrop(ev, row, n) {
+      const from = dragCell.value;
+      dragOverCell.value = null;
+      dragCell.value = null;
+      lastDropAt = Date.now();
+      if (isHistory.value || !from) return;
+      cellEdit.value = null;                                // 拖动后不弹编辑浮层
+      // 落在同一格：什么也不做
+      if (from.date === row.date && from.n === n) return;
+      const target = cellAt(row, n);
+      if (target) {
+        // 目标格有课 → 两节对调（含日期/节次/周次）
+        http.post('/schedule/swap', { a: from.id, b: target.id }).then(() => {
+          note.value = '已调整课程顺序（两节对调）';
+          load();
+        }).catch(e => {
+          note.value = '调整失败：' + ((e.response && e.response.data && e.response.data.detail) || e.message);
+        });
+      } else {
+        // 目标格为空 → 把源课移过去（改日期/节次/周次）
+        http.put('/schedule/' + from.id, { date: row.date, slot: n, week_index: row.week_index }).then(() => {
+          note.value = '已移动课程到 ' + row.date + ' 第' + n + '节';
+          load();
+        }).catch(e => {
+          note.value = '移动失败：' + ((e.response && e.response.data && e.response.data.detail) || e.message);
+        });
+      }
     }
     const showTable = computed(() => sessions.value.length > 0 && view.value === 'table');
     const showCard = computed(() => sessions.value.length > 0 && view.value === 'card');
@@ -1694,6 +1833,7 @@ const ScheduleGenerate = {
     });
 
     function gen() {
+      if (isHistory.value) return;
       http.post('/schedule/generate', { year: year.value, month: month.value }).then(r => {
         note.value = '已生成草稿（' + r.data.count + '节）';
         const sm = r.data.rules_summary;
@@ -1707,12 +1847,23 @@ const ScheduleGenerate = {
         load();
       }).catch(e => { note.value = '生成失败：' + ((e.response&&e.response.data&&e.response.data.detail)||e.message); });
     }
+    // 后端返回的新快照写回本地对象：改人/改题后显示名立即更新，又不整表 load() 打断浮层。
+    const SNAP_KEYS = ['teacher_name','main_reader_name','reviewer_name','mentor_name','presenter_name'];
+    function applySnap(s, d) { if (d) SNAP_KEYS.forEach(k => { if (k in d) s[k] = d[k]; }); }
     function upd(s) {
       http.put('/schedule/'+s.id, { teacher_id:s.teacher_id, main_reader_id:s.main_reader_id, reviewer_id:s.reviewer_id, mentor_id:s.mentor_id })
-        .then(() => loadStats()).catch(() => {});
+        .then(res => { applySnap(s, res && res.data); loadStats(); }).catch(() => {});
+    }
+    // 主动重算本月所有快照（老师/学生改名、历史遗留坏快照的兜底修复；历史月也可用）
+    function refreshSnaps() {
+      http.post('/schedule/refresh-snapshots', { year: year.value, month: month.value }).then(res => {
+        const d = res && res.data || {};
+        note.value = '快照已刷新：检查 ' + (d.rows||0) + ' 节，修正 ' + (d.fixed||0) + ' 处' + (d.fixed ? '，钉钉推送现与页面一致（如需请重新发布）' : '（均一致）');
+        load();
+      }).catch(e => { note.value = '刷新快照失败：' + ((e.response&&e.response.data&&e.response.data.detail)||e.message); });
     }
     function delCell(s) {
-      if (!s || !s.id) return;
+      if (isHistory.value || !s || !s.id) return;
       if (!confirm('删除 ' + s.date + ' 第' + s.slot + '节「' + s.class_type_name + '」安排？该节将从本月课表中移除。')) return;
       http.delete('/schedule/' + s.id).then(() => {
         cellEdit.value = null;
@@ -1721,6 +1872,7 @@ const ScheduleGenerate = {
       }).catch(e => { note.value = '删除失败：' + ((e.response&&e.response.data&&e.response.data.detail)||e.message); });
     }
     function delMonth() {
+      if (isHistory.value) return;
       const pub = sessions.value.some(s => s.status === 'published');
       const tip = pub
         ? '本月课表【已发布钉钉】。删除后钉钉里的课程/日程不会自动撤销，老师端将看不到本月安排。\n确定删除 ' + year.value + ' 年 ' + month.value + ' 月全部 ' + sessions.value.length + ' 节课吗？'
@@ -1750,15 +1902,21 @@ const ScheduleGenerate = {
       if (field === 'presenter_id') return gradMap.value[id] || '';
       return teachersMap.value[id] || '-';
     }
-    // 表格视图里的「主阅」：小讲课＝老师本人，其余先找学生、再找老师
+    // 表格视图里的「主阅」：按 main_reader_id 实时查询（改老师后主阅跟着变）。
+    // 注意老师表/学生表 id 会冲突，必须按课型决定先查哪张表；
+    // 快照 main_reader_name 只在名单里查不到时兜底（历史课表的人被删后仍显示旧名）。
     function mainName(s) {
       if (!s) return '-';
-      if (s.main_reader_name) return s.main_reader_name;
-      if (s.class_type_name === '小讲课') return tname(s.teacher_id);
-      return studentsMap.value[s.main_reader_id] || teachersMap.value[s.main_reader_id] || '-';
+      const id = s.main_reader_id;
+      if (s.class_type_name === '小讲课') {
+        const tid = id || s.teacher_id;                       // 小讲课主阅＝讲课老师本人
+        return teachersMap.value[tid] || s.main_reader_name || (tid ? tname(tid) : '-');
+      }
+      if (id) return studentsMap.value[id] || teachersMap.value[id] || s.main_reader_name || '-';
+      return '-';
     }
     function setWeekDate(g, newDate) {
-      if (!newDate) return;
+      if (isHistory.value || !newDate) return;
       g.items.forEach(s => {
         s.date = newDate;
         http.put('/schedule/'+s.id, { teacher_id:s.teacher_id, main_reader_id:s.main_reader_id,
@@ -1766,6 +1924,7 @@ const ScheduleGenerate = {
       });
     }
     function publish() {
+      if (isHistory.value) return;
       // 不使用原生 confirm（内置浏览器/webview 可能屏蔽，导致点击无反应）
       pubMsg.value = { type: 'info', text: '正在发布并推送钉钉…' };
       publishing.value = true;
@@ -1773,6 +1932,7 @@ const ScheduleGenerate = {
         .then(r => {
           const d = r.data || {};
           let tail = d.todo_note ? ('｜' + d.todo_note) : '';
+          if (d.dm_note) tail += '｜' + d.dm_note;
           if (d.calendar_note) tail += '｜' + d.calendar_note;
           if ((d.extra_push || []).length) tail += '｜其他群：' + d.extra_push.map(x => '「' + x.name + '」' + x.note).join('，');
           if (d.pushed) {
@@ -1846,7 +2006,7 @@ const ScheduleGenerate = {
     function setImpMode(m) { if (impMode.value === m) return; impMode.value = m; doImport(true); }
     function setImpAuto(v) { impAutoCreate.value = v; if (impRaw) doImport(true); }
     function doImport(dry) {
-      if (!impRaw) return;
+      if (isHistory.value || !impRaw) return;
       impBusy.value = true;
       const fd = new FormData();
       fd.append('file', impRaw);
@@ -1917,6 +2077,8 @@ const ScheduleGenerate = {
       view, statList, statView, roleFilter, capClick, capLabel, hlTeacher, cellEdit, teacherSorted, badgeOf, slotCount, gridRows, cellAt,
       openCell, isEditing, isHl, noHistory, statusBadge, hitTeacher, setTeacherId, setFieldId, onBoardScroll,
       teacherPick, studentPick, mentorPick, gradPick, isGrad, gradName, setPresenter, setTopic,
+      classTypes, setClassType, dragCell, dragOverCell, onDragStart, onDragOver, onDragLeave, onDrop, onDragEnd,
+      isHistory, editableBaseText, refreshSnaps,
       setRowDate, usedTeacherCount, loadStats, delCell, delMonth, isAdmin: useIsAdmin(),
       impInput, impOpen, impBusy, impMode, impAutoCreate, setImpAuto, impFileName, impPreview, impErrors, impWarnings, impInfo,
       pickImport, onImportFile, setImpMode, doImport, dlTemplate,
@@ -1984,7 +2146,7 @@ const ScheduleView = {
       if (field === 'presenter_id') return gradsMap.value[id] || '';
       return teachersMap.value[id] || '-';
     }
-    function mainName(s){ if (s && s.main_reader_name) return s.main_reader_name; return s.class_type_name==='小讲课' ? (teachersMap.value[s.main_reader_id]||'-') : (studentsMap.value[s.main_reader_id]||'-'); }
+    function mainName(s){ if(!s) return '-'; const id=s.main_reader_id; if(s.class_type_name==='小讲课'){ const tid=id||s.teacher_id; return teachersMap.value[tid]||s.main_reader_name||'-'; } if(id) return studentsMap.value[id]||teachersMap.value[id]||s.main_reader_name||'-'; return '-'; }
     function typeClass(n){return n==='研究生汇报'?'tag purple':(n==='小讲课'?'tag':(n==='病例讨论'?'tag amber':'tag green'));}
     function gradName(id){ return gradsMap.value[id] || ''; }
     function statusOf(g){return g.items[0].status==='published'?'已发布':'草稿';}

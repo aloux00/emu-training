@@ -324,6 +324,17 @@ def _migrate():
                 if "invite_token_at" not in tcols:
                     cur.execute("ALTER TABLE teacher ADD COLUMN invite_token_at INTEGER NOT NULL DEFAULT 0")
                 cur.execute("PRAGMA user_version=10")
+            # 一次性迁移 v11：清理 remindersent 的废弃列 todo_base_url
+            # （旧模型曾把该列建在提醒记录表上且 NOT NULL 无默认值，现模型已移除，
+            #  但残留列会让每次 INSERT 报 NOT NULL constraint failed → 待办创建整体失败）
+            cur.execute("PRAGMA user_version")
+            ver = (cur.fetchone() or [0])[0] or 0
+            if ver < 11:
+                cur.execute("PRAGMA table_info(remindersent)")
+                rcols = [r[1] for r in cur.fetchall()]
+                if "todo_base_url" in rcols:
+                    cur.execute("ALTER TABLE remindersent DROP COLUMN todo_base_url")
+                cur.execute("PRAGMA user_version=11")
             conn.commit()
     except Exception as e:
         # fail-fast：迁移失败绝不能带病启动——残缺 schema 会让后续请求随机 500，
