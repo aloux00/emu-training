@@ -315,12 +315,23 @@ def _migrate():
                 if "enabled" not in tcols:
                     cur.execute("ALTER TABLE teacher ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
                 cur.execute("PRAGMA user_version=9")
+            # 一次性迁移 v10：填报令牌签发时间（0=历史令牌不过期，保持兼容）
+            cur.execute("PRAGMA user_version")
+            ver = (cur.fetchone() or [0])[0] or 0
+            if ver < 10:
+                cur.execute("PRAGMA table_info(teacher)")
+                tcols = [r[1] for r in cur.fetchall()]
+                if "invite_token_at" not in tcols:
+                    cur.execute("ALTER TABLE teacher ADD COLUMN invite_token_at INTEGER NOT NULL DEFAULT 0")
+                cur.execute("PRAGMA user_version=10")
             conn.commit()
-    except Exception:
-        # 迁移失败不能静默：异常会导致整个事务回滚（连前面已执行的 ALTER 也丢失）
+    except Exception as e:
+        # fail-fast：迁移失败绝不能带病启动——残缺 schema 会让后续请求随机 500，
+        # 且此时用户以为系统正常。宁可启动失败并明确报错，也不静默吞掉。
         import traceback
-        print("[db] 迁移异常（本次迁移未生效，请把下面的堆栈反馈给维护者）：", flush=True)
+        print("[db] 数据库迁移失败，已阻止启动（避免带残缺结构运行）：", flush=True)
         traceback.print_exc()
+        raise RuntimeError("数据库迁移失败，服务拒绝启动：%s" % e) from e
 
 
 def seed_if_empty():

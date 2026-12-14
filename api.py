@@ -11,6 +11,7 @@ import time
 import hmac
 import base64
 import hashlib
+import threading
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -25,29 +26,66 @@ from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
 
 router = APIRouter(prefix="/api")
 
+# 课表写操作互斥锁：generate/publish 都是"读-算-删-写"多步操作，
+# 两个教务并发触发会互相覆盖（SQLite WAL 只防锁冲突，防不了这种逻辑竞态）。
+# 单 worker 部署下进程内锁即可串行化；uvicorn 默认单进程，符合本系统部署方式。
+_SCHEDULE_WRITE_LOCK = threading.Lock()
 
-def admin_only(user: models.User = Depends(auth.get_current_user)):
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="需要管理员权限")
-    return user
+
+# 统一复用 auth.admin_only，避免两处定义漂移（此前 api.py / auth.py 各有一份相同逻辑）
+admin_only = auth.admin_only
 
 
 # ---------- AUTH ----------
 @router.post("/auth/login")
 def login(form: OAuth2PasswordRequestForm = Depends()):
+    username = (form.username or "").strip()
+    # 先做锁定判定：锁定期间不暴露密码正确性，直接拒绝
+    if auth.login_locked(username):
+        left = auth.login_lock_seconds_left(username)
+        raise HTTPException(status_code=429, detail="密码错误次数过多，请在 %d 秒后重试" % left)
     with Session(db.engine) as s:
-        u = s.exec(select(models.User).where(models.User.username == form.username)).first()
+        u = s.exec(select(models.User).where(models.User.username == username)).first()
         if not u or not auth.verify_password(form.password, u.password_hash):
-            raise HTTPException(status_code=401, detail="用户名或密码错误")
+            left = auth.login_fail(username)
+            if left == 0:
+                raise HTTPException(status_code=429,
+                                    detail="密码错误次数过多，账号已锁定 %d 分钟" % (auth.LOGIN_LOCK_SECONDS // 60))
+            raise HTTPException(status_code=401, detail="用户名或密码错误（还可尝试 %d 次）" % left)
         if not u.is_active:
             raise HTTPException(status_code=403, detail="账号已禁用")
-        return {"access_token": auth.create_token(u.id), "token_type": "bearer",
+        auth.login_ok(username)  # 登录成功清除失败计数
+        must_change = auth.is_default_password(form.password)
+        return {"access_token": auth.create_token(u.id, u.password_hash), "token_type": "bearer",
+                "must_change_password": must_change,
                 "user": {"id": u.id, "name": u.name, "role": u.role}}
+
+
+@router.post("/auth/change-password")
+def change_password(payload: dict, user: models.User = Depends(auth.get_current_user)):
+    """当前登录用户自行修改密码。成功即作废旧令牌（新令牌密码指纹不同）。"""
+    old = str(payload.get("old_password") or "")
+    new = str(payload.get("new_password") or "").strip()
+    if len(new) < 6:
+        raise HTTPException(400, "新密码至少需要 6 位")
+    if not auth.verify_password(old, user.password_hash):
+        raise HTTPException(400, "原密码不正确")
+    with Session(db.engine) as s:
+        u = s.get(models.User, user.id)
+        if not u:
+            raise HTTPException(401, "账号不存在")
+        u.password_hash = auth.hash_password(new)
+        s.add(u); s.commit()
+        new_token = auth.create_token(u.id, u.password_hash)
+    return {"ok": True, "access_token": new_token, "token_type": "bearer"}
 
 
 @router.get("/auth/me")
 def me(user: models.User = Depends(auth.get_current_user)):
-    return {"id": user.id, "name": user.name, "role": user.role}
+    # 检测当前账号是否仍是弱口令（供前端提示改密）；用哈希校验，不缓存明文
+    weak = auth.verify_password("123456", user.password_hash) or auth.verify_password("admin123", user.password_hash)
+    return {"id": user.id, "name": user.name, "role": user.role,
+            "must_change_password": weak}
 
 
 # ---------- MENUS ----------
@@ -55,6 +93,37 @@ def me(user: models.User = Depends(auth.get_current_user)):
 ADMIN_MENUS = {"#/classtypes", "#/holidays", "#/rules", "#/dingtalk", "#/menus", "#/users"}
 # 仅管理员/教务可见的页面（教师/学生登录时额外隐藏）
 STAFF_MENUS = {"#/teachers", "#/students", "#/schedule-generate", "#/exam"}
+
+
+def _is_staff(user: models.User) -> bool:
+    return user.role in ("admin", "jiaowu")
+
+
+def _public_teacher(t: models.Teacher, user: models.User) -> dict:
+    """按角色裁剪教师字段：invite_token（免登录填报令牌）、phone 仅管理员/教务可见。
+
+    教师/学生登录后列表接口不再泄露填报令牌，切断"读名单→拿 token→冒充改题"链路。
+    """
+    d = t.dict()
+    if not _is_staff(user):
+        d.pop("invite_token", None)
+        d.pop("phone", None)
+    return d
+
+
+def _public_student(st: models.Student, user: models.User) -> dict:
+    """手机号属个人隐私，仅管理员/教务可见。"""
+    d = st.dict()
+    if not _is_staff(user):
+        d.pop("phone", None)
+    return d
+
+
+def _public_graduate(g: models.Graduate, user: models.User) -> dict:
+    d = g.dict()
+    if not _is_staff(user):
+        d.pop("phone", None)
+    return d
 
 
 @router.get("/menus")
@@ -126,9 +195,9 @@ def _ensure_user(s, username: str, name: str, role: str, password: str = DEFAULT
 
 
 @router.get("/teachers")
-def list_teachers(_=Depends(auth.get_current_user)):
+def list_teachers(user: models.User = Depends(auth.get_current_user)):
     with Session(db.engine) as s:
-        return [t.dict() for t in s.exec(select(models.Teacher).order_by(models.Teacher.emp_id)).all()]
+        return [_public_teacher(t, user) for t in s.exec(select(models.Teacher).order_by(models.Teacher.emp_id)).all()]
 
 
 @router.post("/teachers")
@@ -220,9 +289,9 @@ def toggle_teachers(payload: dict, _=Depends(auth.staff_only)):
 
 # ---------- STUDENTS ----------
 @router.get("/students")
-def list_students(_=Depends(auth.get_current_user)):
+def list_students(user: models.User = Depends(auth.get_current_user)):
     with Session(db.engine) as s:
-        return [t.dict() for t in s.exec(select(models.Student).order_by(models.Student.stu_id)).all()]
+        return [_public_student(t, user) for t in s.exec(select(models.Student).order_by(models.Student.stu_id)).all()]
 
 
 @router.post("/students")
@@ -297,9 +366,9 @@ def del_students_batch(payload: dict, _=Depends(admin_only)):
 
 # ---------- GRADUATES（研究生名册：第三节研究生汇报的汇报人） ----------
 @router.get("/graduates")
-def list_graduates(_=Depends(auth.get_current_user)):
+def list_graduates(user: models.User = Depends(auth.get_current_user)):
     with Session(db.engine) as s:
-        return [g.dict() for g in s.exec(select(models.Graduate).order_by(models.Graduate.grad_id)).all()]
+        return [_public_graduate(g, user) for g in s.exec(select(models.Graduate).order_by(models.Graduate.grad_id)).all()]
 
 
 @router.post("/graduates")
@@ -773,6 +842,12 @@ def build_history(s):
 
 @router.post("/schedule/generate")
 def generate(payload: dict, _=Depends(auth.staff_only)):
+    # 生成课表 = 读规则/轮转状态 + 删旧行 + 写新行，必须整体串行，避免并发互相覆盖
+    with _SCHEDULE_WRITE_LOCK:
+        return _generate_impl(payload)
+
+
+def _generate_impl(payload: dict):
     year = int(payload["year"]); month = int(payload["month"])
     with Session(db.engine) as s:
         # 停用教师不参与自动排课轮转（历史课表不受影响）
@@ -1679,9 +1754,10 @@ def clear_schedule(year: int, month: int, _=Depends(auth.admin_only)):
         rows = s.exec(select(models.ClassSession)
                       .where(models.ClassSession.year == year,
                              models.ClassSession.month == month)).all()
-        for x in rows:
-            s.delete(x)
-        s.commit()
+        with _SCHEDULE_WRITE_LOCK:
+            for x in rows:
+                s.delete(x)
+            s.commit()
         return {"ok": True, "deleted": len(rows)}
 
 
@@ -1693,9 +1769,11 @@ def publish(payload: dict, _=Depends(auth.staff_only)):
                           .where(models.ClassSession.year == year, models.ClassSession.month == month)).all()
         if not sessions:
             raise HTTPException(status_code=400, detail="请先生成课表")
-        for x in sessions:
-            x.status = "published"
-        s.commit()
+        # 与 generate/delete 串行，避免发布过程中课表被并发重建
+        with _SCHEDULE_WRITE_LOCK:
+            for x in sessions:
+                x.status = "published"
+            s.commit()
         cfg = s.exec(select(models.DingTalkConfig)).first()
         configured = bool(cfg and cfg.enabled and cfg.webhook_url)
         teacher_objs = {t.id: t for t in s.exec(select(models.Teacher)).all()}
@@ -3077,13 +3155,48 @@ def dt_dm_notify(payload: dict = None, _=Depends(auth.admin_only)):
 
 # ---------- 课程内容填报（教师经钉钉待办链接，免登录 token 模式） ----------
 
+INVITE_TOKEN_TTL = 30 * 86400  # 新签发的填报令牌有效期 30 天；0=历史令牌，保持兼容不过期
+
+
+def _load_invite_teacher(s, token: str):
+    """按填报令牌定位教师，并校验新令牌的有效期。
+
+    历史令牌（invite_token_at=0）不过期，避免升级后已发出的钉钉链接全部失效；
+    管理员重置后签发的新令牌带时间戳，超过 30 天需重新获取 → 实现可吊销/可过期。
+    """
+    token = (token or "").strip()
+    if not token:
+        return None
+    t = s.exec(select(models.Teacher).where(models.Teacher.invite_token == token)).first()
+    if not t:
+        return None
+    issued = int(getattr(t, "invite_token_at", 0) or 0)
+    if issued > 0 and (time.time() - issued) > INVITE_TOKEN_TTL:
+        return None  # 已过期
+    return t
+
+
+@router.post("/teachers/{tid}/reset-invite-token")
+def reset_invite_token(tid: int, _=Depends(auth.staff_only)):
+    """重置教师的填报令牌：作废旧链接并签发带时间戳的新令牌（管理员/教务）。"""
+    import secrets
+    with Session(db.engine) as s:
+        t = s.get(models.Teacher, tid)
+        if not t:
+            raise HTTPException(404, "教师不存在")
+        t.invite_token = secrets.token_urlsafe(24)
+        t.invite_token_at = int(time.time())
+        s.add(t); s.commit()
+        return {"ok": True, "invite_token": t.invite_token}
+
+
 @router.get("/my-course/{token}")
 def my_course(token: str):
     """教师用个人填报令牌查看与自己相关的已发布课表（讲课内容待填）。"""
     with Session(db.engine) as s:
-        t = s.exec(select(models.Teacher).where(models.Teacher.invite_token == token)).first()
+        t = _load_invite_teacher(s, token)
         if not t:
-            raise HTTPException(404, "链接无效或已重置，请联系教务重新获取")
+            raise HTTPException(404, "链接无效、已过期或已重置，请联系教务重新获取")
         items = []
         for x in s.exec(select(models.ClassSession)
                         .where(models.ClassSession.status == "published")
@@ -3111,9 +3224,9 @@ def save_my_course(payload: dict):
     token = str(payload.get("token") or "").strip()
     items = payload.get("items") or []
     with Session(db.engine) as s:
-        t = s.exec(select(models.Teacher).where(models.Teacher.invite_token == token)).first()
+        t = _load_invite_teacher(s, token)
         if not t:
-            raise HTTPException(404, "链接无效或已重置，请联系教务重新获取")
+            raise HTTPException(404, "链接无效、已过期或已重置，请联系教务重新获取")
         saved = 0
         for it in items:
             x = s.get(models.ClassSession, int(it.get("id", 0)))

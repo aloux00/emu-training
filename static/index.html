@@ -385,27 +385,53 @@ const Login = {
   template: `
   <div class="login-wrap">
     <div class="login-card">
-      <h2>教学排课管理系统</h2>
-      <input class="input" name="login-username" v-model="username" placeholder="教师工号 / 学生学号 / 管理员账号"/>
-      <input class="input" name="login-password" type="password" v-model="password" placeholder="密码" @keyup.enter="doLogin"/>
-      <button class="btn btn-block" @click="doLogin">登 录</button>
-      <div class="muted" v-if="notice" style="margin-top:12px;text-align:center;color:#c0392b;">{{ notice }}</div>
-      <div class="muted" style="margin-top:12px;text-align:center;">教师用工号、学生用学号登录，初始密码 123456</div>
+      <template v-if="!needChange">
+        <h2>教学排课管理系统</h2>
+        <input class="input" name="login-username" v-model="username" placeholder="教师工号 / 学生学号 / 管理员账号"/>
+        <input class="input" name="login-password" type="password" v-model="password" placeholder="密码" @keyup.enter="doLogin"/>
+        <button class="btn btn-block" @click="doLogin">登 录</button>
+        <div class="muted" v-if="notice" style="margin-top:12px;text-align:center;color:#c0392b;">{{ notice }}</div>
+        <div class="muted" style="margin-top:12px;text-align:center;">教师用工号、学生用学号登录，初始密码 123456</div>
+      </template>
+      <template v-else>
+        <h2>首次登录 · 请修改密码</h2>
+        <div class="muted" style="text-align:center;margin-bottom:12px;">您当前使用的是初始/弱密码，为账号安全请先设置新密码。</div>
+        <input class="input" name="new-pwd" type="password" v-model="newPwd" placeholder="新密码（至少 6 位）"/>
+        <input class="input" name="new-pwd2" type="password" v-model="newPwd2" placeholder="再输入一次新密码" @keyup.enter="doChange"/>
+        <button class="btn btn-block" @click="doChange" :disabled="changing">{{ changing ? '提交中…' : '设置密码并进入' }}</button>
+        <div class="muted" v-if="changeMsg" style="margin-top:12px;text-align:center;color:#c0392b;">{{ changeMsg }}</div>
+      </template>
     </div>
   </div>`,
   props: ['notice'],
   setup(props, { emit }) {
     const username = ref('');
     const password = ref('');
+    const needChange = ref(false);
+    const newPwd = ref(''); const newPwd2 = ref('');
+    const changing = ref(false); const changeMsg = ref('');
     function doLogin() {
       const fd = new URLSearchParams();
       fd.append('username', username.value);
       fd.append('password', password.value);
       http.post('/auth/login', fd, { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } })
-        .then(r => { localStorage.setItem('token', r.data.access_token); emit('logged'); })
+        .then(r => {
+          localStorage.setItem('token', r.data.access_token);
+          if (r.data.must_change_password) { needChange.value = true; }
+          else { emit('logged'); }
+        })
         .catch(e => { alert((e.response && e.response.data.detail) || '登录失败'); });
     }
-    return { username, password, doLogin };
+    function doChange() {
+      if (!newPwd.value || newPwd.value.length < 6) { changeMsg.value = '新密码至少需要 6 位'; return; }
+      if (newPwd.value !== newPwd2.value) { changeMsg.value = '两次输入的密码不一致'; return; }
+      changing.value = true; changeMsg.value = '';
+      http.post('/auth/change-password', { old_password: password.value, new_password: newPwd.value })
+        .then(r => { localStorage.setItem('token', r.data.access_token); emit('logged'); })
+        .catch(e => { changeMsg.value = (e.response && e.response.data.detail) || '修改失败'; })
+        .finally(() => { changing.value = false; });
+    }
+    return { username, password, doLogin, needChange, newPwd, newPwd2, changing, changeMsg, doChange };
   }
 };
 

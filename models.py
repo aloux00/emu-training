@@ -23,6 +23,7 @@ class Teacher(SQLModel, table=True):
     enabled: bool = True   # 启用状态：停用后不参与自动排课、不出现在人员选择名单（历史课表不受影响）
     phone: str = ""        # 钉钉绑定的手机号，用于自动创建待办提醒（可空）
     invite_token: str = ""  # 课程内容填报链接的令牌（钉钉待办 detailUrl 使用）
+    invite_token_at: int = 0  # 令牌签发 Unix 秒；0=旧令牌（不过期，兼容历史链接）；>0 时超过有效期需重置
 
 
 class Student(SQLModel, table=True):
