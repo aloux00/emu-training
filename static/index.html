@@ -46,6 +46,10 @@ a{color:inherit;text-decoration:none;cursor:pointer;}
 table{width:100%;border-collapse:collapse;background:#fff;}
 th,td{padding:10px 12px;border-bottom:1px solid var(--border);text-align:left;font-size:13px;}
 th{background:#f8fafc;color:#475569;font-weight:500;}
+th.sortable{cursor:pointer;user-select:none;white-space:nowrap;}
+th.sortable:hover{color:var(--primary);}
+.sort-mark{font-size:10px;font-weight:400;color:#94a3b8;margin-left:2px;}
+th.sortable.on .sort-mark{color:var(--primary);}
 tr:hover td{background:#f8fafc;}
 tr.picked td{background:#eef6ff;}
 tr.picked:hover td{background:#e3efff;}
@@ -488,9 +492,10 @@ const Teachers = {
     <table>
       <thead><tr>
         <th class="chk" v-if="isAdmin"><input type="checkbox" name="tea-sel-all" :checked="allSel" @change="toggleAll($event)" title="全选 / 取消全选"/></th>
-        <th>工号</th><th>姓名</th><th>别名</th><th>可讲课</th><th>可主阅</th><th>可评审</th><th>可指导</th><th>可监考</th><th>请假日期</th><th>手机号</th><th>状态</th><th>操作</th></tr></thead>
+        <th class="sortable" :class="{on:sortKey===c.k}" v-for="c in cols" :key="c.k" @click="sortBy(c.k)" :title="'按「'+c.t+'」排序'">{{ c.t }}<span class="sort-mark">{{ sortKey===c.k ? (sortDir===1?'↑':'↓') : '↕' }}</span></th>
+        <th>操作</th></tr></thead>
       <tbody>
-        <tr v-for="t in list" :key="t.id" :class="{picked: isSel(t.id)}" :style="t.enabled===false?'opacity:.55':''">
+        <tr v-for="t in sortedList" :key="t.id" :class="{picked: isSel(t.id)}" :style="t.enabled===false?'opacity:.55':''">
           <td class="chk" v-if="isAdmin"><input type="checkbox" :name="'tea-sel-'+t.id" :value="t.id" v-model="sel"/></td>
           <td>{{ t.emp_id }}</td><td>{{ t.name }}</td><td>{{ t.aliases||'-' }}</td>
           <td>{{ t.can_teach?'是':'否' }}</td><td>{{ t.can_main_read?'是':'否' }}</td><td>{{ t.can_review?'是':'否' }}</td><td>{{ t.can_mentor?'是':'否' }}</td><td>{{ t.can_proctor===false?'否':'是' }}</td>
@@ -527,8 +532,30 @@ const Teachers = {
     const show = ref(false);
     const editing = ref(false);
     const sel = ref([]);
+    // 表头点击排序：布尔列按「否→是」排，文本列用中文排序（工号含数字时按数值比对）
+    const cols = [
+      {k:'emp_id',t:'工号'}, {k:'name',t:'姓名'}, {k:'aliases',t:'别名'},
+      {k:'can_teach',t:'可讲课'}, {k:'can_main_read',t:'可主阅'}, {k:'can_review',t:'可评审'},
+      {k:'can_mentor',t:'可指导'}, {k:'can_proctor',t:'可监考'}, {k:'leave_dates',t:'请假日期'},
+      {k:'phone',t:'手机号'}, {k:'enabled',t:'状态'},
+    ];
+    const boolCols = ['can_teach','can_main_read','can_review','can_mentor','can_proctor','enabled'];
+    const sortKey = ref(''), sortDir = ref(1);
+    const sortedList = computed(() => {
+      if (!sortKey.value) return list.value;
+      const k = sortKey.value, sign = sortDir.value;
+      return list.value.slice().sort((a, b) => {
+        if (boolCols.includes(k)) return ((a[k] === false ? 0 : 1) - (b[k] === false ? 0 : 1)) * sign;
+        const av = String(a[k] == null ? '' : a[k]), bv = String(b[k] == null ? '' : b[k]);
+        return av.localeCompare(bv, 'zh-CN', {numeric:true}) * sign;
+      });
+    });
+    function sortBy(k) {
+      if (sortKey.value === k) sortDir.value = -sortDir.value;
+      else { sortKey.value = k; sortDir.value = 1; }
+    }
     const hasSel = computed(() => sel.value.length > 0);
-    const allSel = computed(() => list.value.length > 0 && sel.value.length === list.value.length);
+    const allSel = computed(() => sortedList.value.length > 0 && sel.value.length === sortedList.value.length);
     const form = reactive({ id:null, emp_id:'', name:'', aliases:'', can_teach:true, can_main_read:true, can_review:true, can_mentor:true, can_proctor:true, leave_dates:'', phone:'', enabled:true });
     function load() {
       http.get('/teachers').then(r => {
@@ -539,7 +566,7 @@ const Teachers = {
     }
     function isSel(id) { return sel.value.includes(id); }
     function clearSel() { sel.value = []; }
-    function toggleAll(e) { sel.value = e.target.checked ? list.value.map(t => t.id) : []; }
+    function toggleAll(e) { sel.value = e.target.checked ? sortedList.value.map(t => t.id) : []; }
     function delSel() {
       const n = sel.value.length;
       const names = list.value.filter(t => sel.value.includes(t.id)).map(t => t.emp_id + ' ' + t.name);
@@ -609,7 +636,7 @@ const Teachers = {
       e.target.value = '';
     }
     onMounted(load);
-    return { list, show, editing, form, openAdd, openEdit, save, del, toggleOne, batchToggle, batchProctor, fileEl, msg, msgOk, dl, pickFile, onFile,
+    return { list, sortedList, cols, sortKey, sortDir, sortBy, show, editing, form, openAdd, openEdit, save, del, toggleOne, batchToggle, batchProctor, fileEl, msg, msgOk, dl, pickFile, onFile,
              sel, hasSel, allSel, isSel, clearSel, toggleAll, delSel, isAdmin: useIsAdmin() };
   }
 };
