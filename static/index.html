@@ -226,6 +226,11 @@ select.input{padding:6px 8px;height:auto;min-height:38px;line-height:1.35;}
 .dt-grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 18px;align-items:start;}
 .dt-lower{align-items:stretch;}
 .dt-actions{display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-top:4px;}
+.dt-footer{background:#fff;border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:16px;}
+.dt-footer-hd{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:10px;}
+.dt-footer-hd b{font-size:15px;}
+.dt-footer-hd .dt-sub{font-size:12px;}
+.dt-footer .dt-actions{margin-top:0;}
 .dt-sep{width:1px;height:22px;background:var(--border);}
 .dt-extra{border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px;background:#fcfdfe;}
 .dt-extra-hd{display:flex;gap:8px;align-items:center;margin-bottom:10px;}
@@ -2281,21 +2286,6 @@ const DingTalk = {
           <div class="field"><label>安全关键词（若机器人设置了关键词校验，推送会自动带上第一个关键词；多个用逗号分隔）</label>
             <input class="input" v-model="cfg.keywords" placeholder="课程表,叮咚！" style="margin-bottom:0"/></div>
         </div>
-        <div class="dt-actions">
-          <button class="btn" @click="save">保存配置</button>
-          <button class="btn btn-ghost" @click="test" :disabled="testing">{{testing?'测试中…':'发送测试消息'}}</button>
-          <span class="dt-sep"></span>
-          <input class="input" style="width:120px;margin:0" v-model="dmMonth" placeholder="2026-12（空=全部）"/>
-          <button class="btn btn-ghost" @click="pushDm" :disabled="dmPushing">{{dmPushing?'推送中…':'推送单聊待填清单'}}</button>
-          <button class="btn btn-ghost" @click="checkMatch" :disabled="matching">{{matching?'核对方手机号…':'手机号匹配自查'}}</button>
-          <span class="muted">{{note}}</span>
-        </div>
-        <div v-if="matchRes" class="banner" :class="matchRes.ok?'banner-info':'banner-err'" style="margin-top:12px">
-          <div style="font-weight:600">{{ matchRes.note }}</div>
-          <div v-if="matchRes.unmatched && matchRes.unmatched.length" style="margin-top:6px;max-height:220px;overflow:auto;font-size:12px;line-height:1.7">
-            <div v-for="(u,i) in matchRes.unmatched" :key="i">{{ u.kind }} {{ u.name }}（{{ u.phone || '无手机号' }}）：{{ u.reason }}</div>
-          </div>
-        </div>
       </div>
     </section>
 
@@ -2374,7 +2364,25 @@ const DingTalk = {
       <div class="dt-panel-bd"><b>单聊待填清单</b>：机器人逐个私聊每位老师，内容是他自己那几节待填课程；老师<b>直接回复「12-03 课程名」</b>即可填报，不用 @、不用打开网页、不需要任何对外地址。<br>一节课有多位老师时，<b>只会推给一位责任人</b>（讲课老师；讲课老师未登记手机号才顺延给本课主阅/评审/指导），因此不会出现两位老师各推一遍、课程名来回覆盖的情况。其余角色仍能在钉钉日历里看到这节课。</div>
     </details>
 
-    <div v-if="msg" class="banner" :class="'banner-'+msg.type" style="margin-top:14px">{{msg.text}}</div>
+    <div class="dt-footer">
+      <div class="dt-footer-hd"><b>保存与操作</b><span class="dt-sub">「保存配置」会保存本页全部设置（主群机器人、其他钉钉群、日程提醒与机器人）</span></div>
+      <div class="dt-actions">
+        <button class="btn" @click="save">保存配置</button>
+        <button class="btn btn-ghost" @click="test" :disabled="testing">{{testing?'测试中…':'发送测试消息'}}</button>
+        <span class="dt-sep"></span>
+        <input class="input" style="width:120px;margin:0" v-model="dmMonth" placeholder="2026-12（空=全部）"/>
+        <button class="btn btn-ghost" @click="pushDm" :disabled="dmPushing">{{dmPushing?'推送中…':'推送单聊待填清单'}}</button>
+        <button class="btn btn-ghost" @click="checkMatch" :disabled="matching">{{matching?'核对方手机号…':'手机号匹配自查'}}</button>
+        <span class="muted">{{note}}</span>
+      </div>
+      <div v-if="matchRes" class="banner" :class="matchRes.ok?'banner-info':'banner-err'" style="margin-top:12px">
+        <div style="font-weight:600">{{ matchRes.note }}</div>
+        <div v-if="matchRes.unmatched && matchRes.unmatched.length" style="margin-top:6px;max-height:220px;overflow:auto;font-size:12px;line-height:1.7">
+          <div v-for="(u,i) in matchRes.unmatched" :key="i">{{ u.kind }} {{ u.name }}（{{ u.phone || '无手机号' }}）：{{ u.reason }}</div>
+        </div>
+      </div>
+      <div v-if="msg" class="banner" :class="'banner-'+msg.type" style="margin-top:12px">{{msg.text}}</div>
+    </div>
   </div>`,
   setup(){ const cfg=reactive({webhook_url:'',secret:'',keywords:'课程表',enabled:false,app_key:'',app_secret:'',todo_base_url:'',todo_enabled:false,reminder_days:'10,7,3',bot_enabled:false,calendar_enabled:false,event_duration:60,event_reminder_min:15}); const note=ref('');
     const testing=ref(false); const msg=ref(null); const showSecret=ref(false);
