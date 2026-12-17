@@ -1050,9 +1050,88 @@ def update_plan(pid: int, payload: dict, s: Session = Depends(_session), _=Depen
             setattr(p, k, int(payload[k] or 0))
     if "auto_scale" in payload:
         p.auto_scale = bool(payload["auto_scale"])
+    if "reopened" in payload:
+        p.reopened = bool(payload["reopened"])
     s.add(p)
     s.commit()
     return {"ok": True}
+
+
+def _repush_info(s, p) -> dict:
+    """重新发布预览：会实际收到钉钉私聊的老师/考生人数、将推送的群、钉钉应用是否就绪。
+
+    口径与 publish() 一致：老师按监考表里的 teacher_ids 去重、考生按排程里的 candidate_id 去重，
+    缺手机号的计入 skip（publish 时同样跳过）。
+    """
+    duties = s.exec(select(models.ExamDuty).where(models.ExamDuty.plan_id == p.id)).all()
+    tids = set()
+    for d in duties:
+        ids = [int(x) for x in (d.teacher_ids or "").split(",") if x.strip().isdigit()]
+        if not ids and d.teacher_id:
+            ids = [d.teacher_id]
+        tids.update(x for x in ids if x > 0)
+    teachers = {t.id: t for t in s.exec(select(models.Teacher)).all()}
+    t_send = t_skip = 0
+    for tid in sorted(tids):
+        t = teachers.get(tid)
+        if not t:
+            continue
+        if (t.phone or "").strip():
+            t_send += 1
+        else:
+            t_skip += 1
+    slots = s.exec(select(models.ExamSlot).where(models.ExamSlot.plan_id == p.id)).all()
+    cands = {c.id: c for c in s.exec(select(models.ExamCandidate).where(
+        models.ExamCandidate.plan_id == p.id)).all()}
+    s_send = s_skip = 0
+    for cid in sorted({x.candidate_id for x in slots if x.candidate_id}):
+        c = cands.get(cid)
+        if not c:
+            continue
+        stu = s.get(models.Student, c.student_id)
+        if ((stu.phone if stu else "") or "").strip():
+            s_send += 1
+        else:
+            s_skip += 1
+    cfg = s.exec(select(models.DingTalkConfig)).first()
+    groups = []
+    if cfg and getattr(cfg, "enabled", False) and (cfg.webhook_url or "").strip():
+        groups.append(getattr(cfg, "name", "") or "主群")
+    for w in s.exec(select(models.DingTalkWebhook).order_by(models.DingTalkWebhook.id)).all():
+        if w.enabled and (w.webhook_url or "").strip():
+            groups.append(w.name or ("群%d" % (w.id or 0)))
+    return {"teachers": {"send": t_send, "skip": t_skip},
+            "students": {"send": s_send, "skip": s_skip},
+            "groups": groups,
+            "dingtalk_ready": bool(cfg and cfg.app_key and cfg.app_secret)}
+
+
+@router.get("/plans/{pid}/republish-info")
+def republish_info(pid: int, s: Session = Depends(_session), _=Depends(auth.staff_only)):
+    """重新编辑前的提示数据：重新发布会重推多少老师/考生、几个钉钉群。"""
+    p = s.get(models.ExamPlan, pid)
+    if not p:
+        raise HTTPException(404, "考核计划不存在")
+    info = _repush_info(s, p)
+    info["status"] = p.status
+    return info
+
+
+@router.post("/plans/{pid}/reopen")
+def reopen_plan(pid: int, s: Session = Depends(_session), _=Depends(auth.staff_only)):
+    """已发布考核改回草稿继续编辑；标记 reopened，重新发布后清除。"""
+    p = s.get(models.ExamPlan, pid)
+    if not p:
+        raise HTTPException(404, "考核计划不存在")
+    already = p.status != "published"
+    if not already:
+        p.status = "draft"
+        p.reopened = True
+        s.add(p)
+        s.commit()
+    info = _repush_info(s, p)
+    info["status"] = p.status
+    return {"ok": True, "already": already, "info": info}
 
 
 @router.put("/plans/{pid}/stations")
@@ -1184,6 +1263,8 @@ def save_result(pid: int, payload: dict, s: Session = Depends(_session), _=Depen
     s.commit()
     p = s.get(models.ExamPlan, pid)
     if p:
+        if p.status == "published":
+            p.reopened = True        # 已发布版本被直接保存成草稿：按「重新编辑」对待
         p.status = "draft"
         s.add(p)
         s.commit()
@@ -1741,6 +1822,7 @@ def publish(pid: int, payload: dict = None, s: Session = Depends(_session),
     if not slots:
         raise HTTPException(400, "还没有排程结果，请先生成并保存草稿")
     p.status = "published"
+    p.reopened = False               # 重新发布后清掉「重新编辑」标记
     s.add(p)
     s.commit()
 

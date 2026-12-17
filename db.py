@@ -360,6 +360,15 @@ def _migrate():
                 if "stu_sort" not in ecols:
                     cur.execute("ALTER TABLE examplan ADD COLUMN stu_sort INTEGER NOT NULL DEFAULT 0")
                 cur.execute("PRAGMA user_version=13")
+            # 一次性迁移 v14：已发布考核「重新编辑」标记（改回草稿后，进出各步不自动重排，重新发布时清掉）
+            cur.execute("PRAGMA user_version")
+            ver = (cur.fetchone() or [0])[0] or 0
+            if ver < 14:
+                cur.execute("PRAGMA table_info(examplan)")
+                ecols = [r[1] for r in cur.fetchall()]
+                if "reopened" not in ecols:
+                    cur.execute("ALTER TABLE examplan ADD COLUMN reopened INTEGER NOT NULL DEFAULT 0")
+                cur.execute("PRAGMA user_version=14")
             conn.commit()
     except Exception as e:
         # fail-fast：迁移失败绝不能带病启动——残缺 schema 会让后续请求随机 500，

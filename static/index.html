@@ -404,6 +404,7 @@ select.input{padding:6px 8px;height:auto;min-height:38px;line-height:1.35;}
 .cell-pop .cp-ft a:hover{text-decoration:underline;}
 .cell-pop .cp-ft a.dis:hover{text-decoration:none;}
 .pub-box{margin-top:10px;padding:9px 10px;background:#f6fbf8;border:1px solid #cfe9dc;border-radius:8px;font-size:12px;line-height:1.7;}
+.reopen-tip{margin-bottom:8px;padding:8px 10px;background:#fff8e6;border:1px solid #f0dfae;border-radius:8px;font-size:12px;line-height:1.7;color:#7a5a12;}
 .exam-note{background:#fffbe6;border:1px solid #ffe58f;color:#874d00;border-radius:6px;padding:6px 9px;font-size:11px;line-height:1.6;margin-top:8px;}
 </style>
 </head>
@@ -2988,7 +2989,12 @@ const Exam = {
               点「保存草稿」时统一校验，有红框就列清单拦下，处理完才能保存/发布。
             </p>
             <div v-if="dirty" class="muted" style="color:#c0392b;margin-bottom:8px">有未保存的改动</div>
-            <button class="btn" style="width:100%" @click="saveDraft" :disabled="busy">保存草稿</button>
+            <div v-if="cur.plan.status!=='published' && cur.plan.reopened" class="reopen-tip">
+              <b>重新编辑中</b>：这份考核曾发布过，当前为草稿。改完点下方「发布并钉钉通知…」重新发布<span v-if="repushBrief">，将重推 {{repushBrief}}</span>；不重新发布则老师/考生/群收到的仍是旧安排。
+            </div>
+            <button class="btn" style="width:100%" @click="saveDraft" :disabled="busy" v-if="cur.plan.status!=='published'">保存草稿</button>
+            <button class="btn btn-ghost" style="width:100%" @click="reopenEdit" :disabled="busy" v-if="cur.plan.status==='published'"
+              title="把已发布的考核改回草稿继续编辑；重新发布时会重推老师、考生与钉钉群">重新编辑（改回草稿{{ dirty ? '并保存' : '' }}）</button>
             <button class="btn" style="width:100%;margin-top:8px;background:#0f6e56" @click="publish" :disabled="busy||!result"
               title="发布并私聊通知老师/考生，同时向已启用的钉钉群推送考核时间与两张图片">
               发布并钉钉通知老师/考生（含群推送）</button>
@@ -3051,6 +3057,7 @@ const Exam = {
     const result = ref(null), busy = ref(false), dirty = ref(false), step = ref(1);
     const editing = ref(null), pubReport = ref(null);
     const pushingImage = ref(false);
+    const repushInfo = ref(null);        // 重新发布预览：{teachers:{send,skip}, students:{send,skip}, groups:[]}
     const editForm = reactive({ station_seq: 0, room: 0, start_min: 0 });
     const form = reactive({ name: '', exam_date: new Date().toISOString().slice(0,10), start_time: '12:30', tick_min: 10 });
 
@@ -3351,6 +3358,10 @@ const Exam = {
         });
         tPickSeq.value = 0;
         pickedT.value = proctorTeachers.value.filter(t => !(t.leave_dates || '').includes(cur.value.plan.exam_date)).map(t => t.id);
+        repushInfo.value = null;
+        if (cur.value.plan.reopened) {
+          http.get('/exam/plans/' + id + '/republish-info').then(r => repushInfo.value = r.data || null).catch(() => {});
+        }
         rebuildStuRows();
         const saved = cur.value.slots || [];
         if (saved.length) {
@@ -3411,7 +3422,8 @@ const Exam = {
 
     function genDefault() {
       if (busy.value) return;
-      if (isPub.value && !confirm('该考核已发布：重新生成会覆盖当前的轮转与监考安排，确定继续？')) return;
+      if ((isPub.value || isReopened.value)
+          && !confirm('该考核曾发布过：重新生成会覆盖当前的轮转与监考安排，确定继续？')) return;
       cur.value.plan.auto_scale = false;          // 第二步一律「每站 1 名监考」
       cur.value.stations.forEach(s => { if (s.enabled === false) return; if (!s.elastic) s.rooms = 1; s.teachers = 1; });
       busy.value = true;
@@ -3426,7 +3438,8 @@ const Exam = {
     function scheduleRegen() { clearTimeout(regenTimer); regenTimer = setTimeout(regen, 500); }
     function regen() {
       if (!cur.value || !result.value) return;
-      if (isPub.value && !confirm('该考核已发布：重新排程会覆盖当前的轮转与监考安排，确定继续？')) return;
+      if ((isPub.value || isReopened.value)
+          && !confirm('该考核曾发布过：重新排程会覆盖当前的轮转与监考安排，确定继续？')) return;
       busy.value = true;
       saveStations(true)
         .then(() => postGenerate({}))
@@ -3674,12 +3687,14 @@ const Exam = {
     }
 
     const isPub = computed(() => !!(cur.value && cur.value.plan && cur.value.plan.status === 'published'));
+    const isReopened = computed(() => !!(cur.value && cur.value.plan && cur.value.plan.reopened));
     function goStep(n) {
       if (n > 1 && !outCount.value) { alert('请先勾选参加考核的考生'); return; }
       if (n > 2 && !result.value) { alert('请先在第二步生成考务草稿'); return; }
-      // 已发布的考核：切步骤只切换视图，绝不自动重排，避免把已发布的安排/监考重置
-      const willRegen = n === 3 && !!result.value && !isPub.value;
-      if (!isPub.value && dirty.value && n !== 4 && !confirm('重新进入该步会重排草稿，第 ④ 步的手工微调将被覆盖，继续？')) return;
+      // 已发布 / 从已发布改回草稿重新编辑：切步骤只切换视图，绝不自动重排，避免把安排/监考重置
+      const willRegen = n === 3 && !!result.value && !isPub.value && !isReopened.value;
+      if (!isPub.value && !isReopened.value && dirty.value && n !== 4
+          && !confirm('重新进入该步会重排草稿，第 ④ 步的手工微调将被覆盖，继续？')) return;
       if (step.value === 1 && n > 1) { saveCands().catch(() => {}); }
       step.value = n;
       // 进第三步时按当前考站与考生重排一次，避免拿着旧草稿改
@@ -4092,8 +4107,52 @@ const Exam = {
           });
         });
     }
+    // 重新发布预览文案：老师 X 人、考生 Y 人、钉钉群 Z 个（缺手机号的单列）
+    const repushBrief = computed(() => {
+      const i = repushInfo.value; if (!i) return '';
+      const t = i.teachers || {}, s = i.students || {}, gs = i.groups || [];
+      let txt = '老师 ' + (t.send || 0) + ' 人、考生 ' + (s.send || 0) + ' 人、钉钉群 ' + gs.length + ' 个';
+      if (!i.dingtalk_ready) txt += '（钉钉企业应用未配置，实际发不出通知）';
+      return txt;
+    });
+    function reopenConfirmMsg(info) {
+      const t = info.teachers || {}, s = info.students || {}, gs = info.groups || [];
+      const lines = [
+        '· 监考老师 ' + (t.send || 0) + ' 人' + (t.skip ? '（另有 ' + t.skip + ' 人缺手机号，会被跳过）' : ''),
+        '· 考生 ' + (s.send || 0) + ' 人' + (s.skip ? '（另有 ' + s.skip + ' 人缺手机号，会被跳过）' : ''),
+        '· 钉钉群 ' + gs.length + ' 个' + (gs.length ? '（' + gs.join('、') + '）' : '（当前未启用群推送）')
+      ];
+      return '重新编辑会把这份考核从「已发布」改回「草稿」，可继续修改。\n\n'
+        + '修改完成后再次点「发布并钉钉通知老师/考生（含群推送）」时，会重推：\n' + lines.join('\n')
+        + (info.dingtalk_ready ? '' : '\n\n注意：钉钉企业应用 AppKey/AppSecret 未配置，重新发布实际发不出私聊通知。')
+        + '\n\n确定进入重新编辑？';
+    }
+    function reopenEdit() {
+      if (!cur.value || busy.value) return Promise.resolve();
+      busy.value = true;
+      return http.get('/exam/plans/' + pid() + '/republish-info')
+        .then(r => {
+          const info = r.data || {};
+          if (!confirm(reopenConfirmMsg(info))) return null;
+          return http.post('/exam/plans/' + pid() + '/reopen', {}).then(rr => {
+            repushInfo.value = (rr.data && rr.data.info) || info;
+            cur.value.plan.status = 'draft';
+            cur.value.plan.reopened = true;
+            pubReport.value = null;
+            if (dirty.value) {
+              return persist().then(() => {
+                dirty.value = false;
+                message('已回到草稿并保存改动。改完请重新发布（将重推：' + repushBrief.value + '）。');
+              });
+            }
+          });
+        })
+        .catch(e => alert('重新编辑失败：' + errText(e)))
+        .finally(() => { busy.value = false; });
+    }
     function saveDraft() {
       if (!result.value) return;
+      if (isPub.value) return reopenEdit();
       busy.value = true;
       return persist()
         .then(() => { dirty.value = false; message('草稿已保存'); })
@@ -4131,6 +4190,8 @@ const Exam = {
           pubReport.value = r.data || {};
           dirty.value = false;
           cur.value.plan.status = 'published';
+          cur.value.plan.reopened = false;
+          repushInfo.value = null;
           loadPlans();
         })
         .catch(e => alert('发布失败：' + errText(e)))
@@ -4206,7 +4267,7 @@ const Exam = {
       cellRowName, cellStationElastic, cellStationRooms, cellOptions, dragStart, dropOn, onBoardKey,
       clip, copySel, cutSel, pasteSel, conflictCount, conflictList,
       editing, editForm, editStation, editDur, startOptions, openEdit, onPickStation, applyEdit, deleteSeg,
-      pubReport, pushingImage, pushImage, failures: computed(() => {
+      pubReport, pushingImage, pushImage, reopenEdit, repushInfo, repushBrief, isReopened, failures: computed(() => {
         const r = pubReport.value; if (!r) return [];
         const out = [];
         ['teachers', 'students'].forEach(k => {
