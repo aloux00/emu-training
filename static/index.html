@@ -265,6 +265,19 @@ select.input{padding:6px 8px;height:auto;min-height:38px;line-height:1.35;}
 .tea-hist.none{color:#137a43;}
 .exam-duty td.duty-td{position:relative;cursor:pointer;}
 .exam-duty td.duty-td:hover{background:#f8fafc;}
+.exam-duty td.duty-td[draggable="true"]{cursor:grab;}
+.exam-duty td.duty-td[draggable="true"]:active{cursor:grabbing;}
+.exam-duty td.duty-td.dsel{outline:2px solid #185FA5;outline-offset:-2px;box-shadow:inset 0 0 0 999px rgba(24,95,165,.10);}
+.exam-duty td.duty-td.dselr{box-shadow:inset 0 0 0 999px rgba(24,95,165,.15);}
+.exam-duty td.duty-td.ddrag{opacity:.45;}
+.exam-duty td.duty-td.dover{outline:2px dashed #185FA5;outline-offset:-3px;background:#eaf4fc !important;}
+.exam-duty td.duty-td.bad{outline:2px solid #d64541;outline-offset:-2px;}
+.exam-duty td.duty-td.bad::after{content:'⚠';position:absolute;top:0;right:2px;font-size:10px;line-height:1;color:#b02020;text-shadow:0 0 3px #fff,0 0 3px #fff;}
+.duty-tools{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11px;color:#64748b;padding:4px 10px 8px;}
+.duty-tools button{cursor:pointer;border:1px solid var(--border);background:#fff;border-radius:4px;padding:0 7px;line-height:18px;color:#334155;}
+.duty-tools button:hover{background:#f1f5f9;}
+.duty-tools button.dis{color:#cbd5e1;cursor:default;}
+.duty-tools .tip{margin-left:auto;color:#94a3b8;}
 .duty-pop{position:absolute;left:0;top:100%;z-index:30;background:#fff;border:1px solid var(--border);
   box-shadow:0 8px 24px rgba(15,23,42,.14);border-radius:8px;padding:8px 10px;min-width:250px;max-height:250px;overflow:auto;text-align:left;}
 .duty-pop .dp-hd{font-size:11px;color:#64748b;margin-bottom:5px;}
@@ -2721,34 +2734,47 @@ const Exam = {
 
         <div class="card">
           <h3>监考安排（{{cur.plan.duty_min?'按 '+cur.plan.duty_min+' 分钟轮换':'整场不换人'}}）</h3>
-          <table class="exam-duty" v-if="result"><thead><tr><th>考站</th><th>时段</th><th>监考老师（点此换人）</th><th>地点</th></tr></thead>
-          <tbody>
-            <tr v-for="(d,i) in result.duties" :key="'d'+i">
-              <td>{{stName(d.station_seq)}}</td>
-              <td>{{dutyTime(d)}}</td>
-              <td class="duty-td" @click="dutyEdit = (dutyEdit===i ? -1 : i)">
-                <span>{{(d.teachers&&d.teachers.length?d.teachers:[d.teacher_name]).join('、')}}</span>
-                <b v-if="d.short" style="color:#c0392b">（缺人）</b>
-                <div v-if="dutyEdit===i" class="duty-pop" @click.stop>
-                  <div class="dp-hd">{{stName(d.station_seq)}} {{dutyTime(d)}} · 需 {{needOfSeq(d.station_seq)}} 人（可多选）</div>
-                  <label v-for="t in proctorTeachers" :key="'dp'+t.id"
-                    :class="{off:(dutyClash(d,t.id)||isLeave(t)||!pickedT.includes(t.id))&&!dutyHas(d,t.id)}">
-                    <input type="checkbox" :name="'duty-'+i+'-'+t.id" :checked="dutyHas(d,t.id)"
-                      :disabled="(dutyClash(d,t.id)||isLeave(t)||!pickedT.includes(t.id))&&!dutyHas(d,t.id)"
-                      @change="toggleDutyTeacher(d,t)"/>
-                    {{t.name}}
-                    <span class="muted" style="font-size:11px">{{t.recent90?('近3月'+t.recent90+'段'):'无历史'}}</span>
-                    <span v-if="isLeave(t)" style="color:#c0392b;font-size:10px">请假</span>
-                    <span v-else-if="!pickedT.includes(t.id)" style="color:#94a3b8;font-size:10px">未勾选</span>
-                    <span v-else-if="dutyClash(d,t.id)" style="color:#c0392b;font-size:10px">同时段已在别站</span>
-                  </label>
-                  <div class="dp-ft"><a @click="dutyEdit=-1">完成</a></div>
-                </div>
-              </td>
-              <td style="color:#64748b">{{stLoc(d.station_seq)}}</td>
-            </tr>
-            <tr v-if="!result.duties.length"><td colspan="4" class="muted" style="padding:10px">无监考安排（未勾选老师？）</td></tr>
-          </tbody></table>
+          <div class="duty-tools" v-if="result && result.duties.length">
+            <button :class="{dis:!dutyFocusSel}" @click="dutyCopy">复制</button>
+            <button :class="{dis:!dutyFocusSel}" @click="dutyCut">剪切</button>
+            <button :class="{dis:!dutyClip}" @click="dutyPaste">粘贴</button>
+            <button :class="{dis:!dutyHasSel}" @click="dutyDelete">删除</button>
+            <button @click="dutyClearSel">取消选中</button>
+            <span class="tip">单击选中 · Shift 连选 · 双击换人 · 拖动交换两站老师 · 方向键移动 · Ctrl+C/X/V · Delete 清空</span>
+          </div>
+          <table class="exam-duty" v-if="result" tabindex="0" @keydown="onDutyKey" @click.self="dutyClearSel">
+            <thead><tr><th>考站</th><th>时段</th><th>监考老师（双击换人）</th><th>地点</th></tr></thead>
+            <tbody>
+              <tr v-for="(d,i) in result.duties" :key="'d'+i">
+                <td>{{stName(d.station_seq)}}</td>
+                <td>{{dutyTime(d)}}</td>
+                <td class="duty-td" :class="{dsel:dutyFocus===i&&!dutyRange, dselr:dutyInRange(i), ddrag:dutyDragFrom===i, dover:dutyDragOver===i&&dutyDragFrom!==i, bad:dutyBad(d).length>0}"
+                    :draggable="dutyEdit!==i"
+                    @click.stop="pickDuty(i,$event)" @dblclick.stop="openDutyPop(i)"
+                    @dragstart.stop="dutyDragStart(i,$event)" @dragend="dutyDragFrom=-1"
+                    @dragover.prevent="dutyDragOver=i" @drop.prevent.stop="dutyDropOn(i)">
+                  <span>{{(d.teachers&&d.teachers.length?d.teachers:[d.teacher_name]).join('、')||'（空）'}}</span>
+                  <b v-if="d.short" style="color:#c0392b">（缺人）</b>
+                  <div v-if="dutyEdit===i" class="duty-pop" @click.stop @dblclick.stop>
+                    <div class="dp-hd">{{stName(d.station_seq)}} {{dutyTime(d)}} · 需 {{needOfSeq(d.station_seq)}} 人（可多选）</div>
+                    <label v-for="t in proctorTeachers" :key="'dp'+t.id"
+                      :class="{off:(dutyClash(d,t.id)||isLeave(t)||!pickedT.includes(t.id))&&!dutyHas(d,t.id)}">
+                      <input type="checkbox" :name="'duty-'+i+'-'+t.id" :checked="dutyHas(d,t.id)"
+                        :disabled="(dutyClash(d,t.id)||isLeave(t)||!pickedT.includes(t.id))&&!dutyHas(d,t.id)"
+                        @change="toggleDutyTeacher(d,t)"/>
+                      {{t.name}}
+                      <span class="muted" style="font-size:11px">{{t.recent90?('近3月'+t.recent90+'段'):'无历史'}}</span>
+                      <span v-if="isLeave(t)" style="color:#c0392b;font-size:10px">请假</span>
+                      <span v-else-if="!pickedT.includes(t.id)" style="color:#94a3b8;font-size:10px">未勾选</span>
+                      <span v-else-if="dutyClash(d,t.id)" style="color:#c0392b;font-size:10px">同时段已在别站</span>
+                    </label>
+                    <div class="dp-ft"><a @click="dutyEdit=-1">完成</a></div>
+                  </div>
+                </td>
+                <td style="color:#64748b">{{stLoc(d.station_seq)}}</td>
+              </tr>
+              <tr v-if="!result.duties.length"><td colspan="4" class="muted" style="padding:10px">无监考安排（未勾选老师？）</td></tr>
+            </tbody></table>
           <p v-if="dutyLock" class="muted" style="font-size:11px;margin:6px 12px 0">
             监考已手动调整（不会被自动重算覆盖）。<a style="color:var(--primary);cursor:pointer" @click="recomputeDuties">按当前安排重算监考</a>
           </p>
@@ -3374,6 +3400,109 @@ const Exam = {
     }
     function recomputeDuties() { dutyLock.value = false; dutyEdit.value = -1; refreshDuties(); }
 
+    // ---- 监考表：与草稿表一致的选中/拖拽/复制粘贴剪切删除 ----
+    // 数据单元是某 duty 的老师分配（teacher_ids + teachers + teacher_id/name + short），统一走 syncDuty 写回。
+    const dutyFocus = ref(-1), dutyRange = ref(null);        // 单选锚点 / {r1,r2} 连续区间
+    const dutyDragFrom = ref(-1), dutyDragOver = ref(-1);
+    const dutyClip = ref(null);                              // [{ids:[...]}, ...] 按行
+    const dutyRows = () => (result.value && result.value.duties) || [];
+    const dutyFocusSel = computed(() => dutyFocus.value >= 0);
+    const dutyHasSel = computed(() => dutyFocus.value >= 0 || !!dutyRange.value);
+    function dutyInRange(i) { const g = dutyRange.value; return !!g && i >= g.r1 && i <= g.r2; }
+    function selectedDutyIdx() {
+      const g = dutyRange.value;
+      if (g) { const out = []; for (let i = g.r1; i <= g.r2; i++) out.push(i); return out; }
+      return dutyFocus.value >= 0 ? [dutyFocus.value] : [];
+    }
+    function dutyTeacherIds(d) { return (d && Array.isArray(d.teacher_ids) ? d.teacher_ids : []).map(Number); }
+    function dutyBad(d) {
+      const ids = dutyTeacherIds(d), out = [];
+      ids.forEach(id => {
+        if (dutyClash(d, id) || isLeave(teachers.value.find(x => x.id === id) || {})) out.push(id);
+      });
+      return out;
+    }
+    function syncDuty(d, ids) {
+      ids = (ids || []).map(Number);
+      d.teacher_ids = ids.slice();
+      d.teachers = ids.map(tName);
+      d.teacher_id = ids[0] || 0;
+      d.teacher_name = d.teachers[0] || '';
+      d.short = ids.length < needOfSeq(d.station_seq);
+      dutyLock.value = true;
+      dirty.value = true;
+    }
+    function pickDuty(i, ev) {
+      dutyEdit.value = -1;
+      if (ev && ev.shiftKey && dutyFocus.value >= 0) {
+        dutyRange.value = { r1: Math.min(i, dutyFocus.value), r2: Math.max(i, dutyFocus.value) };
+      } else {
+        dutyRange.value = null;
+        dutyFocus.value = i;
+      }
+      const tbl = ev && ev.currentTarget && ev.currentTarget.closest && ev.currentTarget.closest('table');
+      if (tbl && tbl.focus) tbl.focus();
+    }
+    function openDutyPop(i) { dutyEdit.value = i; dutyFocus.value = i; dutyRange.value = null; }
+    function dutyClearSel() { dutyFocus.value = -1; dutyRange.value = null; dutyEdit.value = -1; }
+    function dutyCopy() {
+      const idx = selectedDutyIdx();
+      if (!idx.length) { dutyClip.value = null; return; }
+      dutyClip.value = idx.map(i => ({ ids: dutyTeacherIds(dutyRows()[i]) }));
+    }
+    function dutyCut() {
+      dutyCopy();
+      if (!dutyClip.value) return;
+      selectedDutyIdx().forEach(i => { const d = dutyRows()[i]; if (d) syncDuty(d, []); });
+      dutyRange.value = null;
+    }
+    function dutyPaste() {
+      const c = dutyClip.value, start = dutyFocus.value;
+      if (!c || !c.length || start < 0) return;
+      const D = dutyRows();
+      c.forEach((row, k) => { const d = D[start + k]; if (d) syncDuty(d, row.ids); });
+      dutyRange.value = c.length > 1 ? { r1: start, r2: Math.min(D.length - 1, start + c.length - 1) } : null;
+    }
+    function dutyDelete() {
+      const idx = selectedDutyIdx();
+      if (!idx.length) return;
+      idx.forEach(i => { const d = dutyRows()[i]; if (d) syncDuty(d, []); });
+      dutyRange.value = null;
+    }
+    function dutyDragStart(i, ev) {
+      dutyDragFrom.value = i;
+      try { ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', String(i)); } catch (_) {}
+    }
+    function dutyDropOn(j) {
+      const from = dutyDragFrom.value;
+      dutyDragFrom.value = -1; dutyDragOver.value = -1;
+      if (from < 0 || from === j) return;
+      const D = dutyRows(), a = D[from], b = D[j];
+      if (!a || !b) return;
+      const ia = dutyTeacherIds(a), ib = dutyTeacherIds(b);
+      syncDuty(a, ib); syncDuty(b, ia);   // 交换两站老师
+      dutyFocus.value = j; dutyRange.value = null;
+    }
+    function onDutyKey(ev) {
+      const D = dutyRows();
+      if (!D.length) return;
+      if (ev.ctrlKey || ev.metaKey) {
+        const k = (ev.key || '').toLowerCase();
+        if (k === 'c') { ev.preventDefault(); dutyCopy(); }
+        else if (k === 'x') { ev.preventDefault(); dutyCut(); }
+        else if (k === 'v') { ev.preventDefault(); dutyPaste(); }
+        return;
+      }
+      if (ev.key === 'Escape') { if (dutyEdit.value >= 0) dutyEdit.value = -1; else dutyClearSel(); return; }
+      if (ev.key === 'Enter') { ev.preventDefault(); if (dutyFocus.value >= 0) openDutyPop(dutyFocus.value); return; }
+      if (ev.key === 'Delete' || ev.key === 'Backspace') { ev.preventDefault(); dutyDelete(); return; }
+      if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') return;
+      ev.preventDefault();
+      let i = dutyFocus.value >= 0 ? dutyFocus.value : (ev.key === 'ArrowUp' ? D.length - 1 : 0);
+      i = ev.key === 'ArrowUp' ? Math.max(0, i - 1) : Math.min(D.length - 1, i + 1);
+      dutyFocus.value = i; dutyRange.value = null; dutyEdit.value = -1;
+    }
+
     function nowOf(id) {
       if (!result.value) return '';
       const names = [];
@@ -3905,6 +4034,8 @@ const Exam = {
     onMounted(loadPlans);
     return { view, creating, plans, cur, form, teachers, proctorTeachers, students, pickedT, tload, tPickSeq, tName, tBadge, tTip, stTids, toggleStTeacher, nowOf,
       dutyEdit, dutyLock, needOfSeq, dutyHas, dutyClash, toggleDutyTeacher, recomputeDuties,
+      dutyFocus, dutyRange, dutyDragFrom, dutyDragOver, dutyClip, dutyFocusSel, dutyHasSel, dutyInRange, dutyBad,
+      pickDuty, openDutyPop, dutyClearSel, dutyCopy, dutyCut, dutyPaste, dutyDelete, dutyDragStart, dutyDropOn, onDutyKey,
       result, busy, dirty, step,
       stuRows, outCount, countOf, needOf, totalStationVisits, peakNeed, teacherUsed, endTime,
       capText, capAlt, boardRows, boardGradeSort, sortBoardGrade, stuGradeSort, sortStuGrade, sortedStuRows, timeSlot, hhmm, dutyTime, stName, stLoc, stColor, stColorOf, roomName, roomLabel,
