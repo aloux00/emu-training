@@ -3073,8 +3073,26 @@ const Exam = {
     const gradeCmp = (a, b, sign) => (gradeRank(a.grade) - gradeRank(b.grade)) * sign
       || String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
     const stuGradeSort = ref(0), boardGradeSort = ref(0);
-    function sortStuGrade() { stuGradeSort.value = stuGradeSort.value === 1 ? -1 : (stuGradeSort.value === -1 ? 0 : 1); }
-    function sortBoardGrade() { boardGradeSort.value = boardGradeSort.value === 1 ? -1 : (boardGradeSort.value === -1 ? 0 : 1); }
+    // 排序状态持久化：把模式与当前草稿显示顺序写回 plan 并即时保存，使导出/钉钉截图所见即所得。
+    // boardRows 是 computed，切换 ref 后同步求值即为新顺序，故此处直接读取。
+    function persistSort() {
+      if (!cur.value || !cur.value.plan) return;
+      cur.value.plan.stu_sort = stuGradeSort.value;
+      cur.value.plan.board_sort = boardGradeSort.value;
+      if (boardRows.value && boardRows.value.length) {
+        cur.value.plan.board_order = boardRows.value.map(r => r.sid).join(',');
+      }
+      dirty.value = true;
+      if (savePlan) savePlan().catch(() => {});   // 即时落库，确保随后导出/推送用的是新顺序
+    }
+    function sortStuGrade() {
+      stuGradeSort.value = stuGradeSort.value === 1 ? -1 : (stuGradeSort.value === -1 ? 0 : 1);
+      persistSort();
+    }
+    function sortBoardGrade() {
+      boardGradeSort.value = boardGradeSort.value === 1 ? -1 : (boardGradeSort.value === -1 ? 0 : 1);
+      persistSort();
+    }
 
     // ---- 考务草稿表格布局：列宽 / 行高 / 字号，持久化到 localStorage ----
     const BW_KEY = 'emu-exam-board-layout';
@@ -3226,6 +3244,9 @@ const Exam = {
                    http.get('/exam/teacher-load?plan_id=' + id)]).then(rs => {
         cur.value = rs[0].data;
         if (cur.value.plan.expand_penalty == null) cur.value.plan.expand_penalty = 20;
+        // 还原上次的排序状态，重新打开无需再排一次
+        stuGradeSort.value = cur.value.plan.stu_sort || 0;
+        boardGradeSort.value = cur.value.plan.board_sort || 0;
         teachers.value = rs[1].data || [];
         students.value = rs[2].data;
         tload.value = (rs[3].data && rs[3].data.teachers) || [];
@@ -3915,6 +3936,14 @@ const Exam = {
     }
 
     function persist() {
+      // 保存草稿时一并保存排序状态（不额外发请求，savePlan 会提交整个 plan）
+      if (cur.value && cur.value.plan) {
+        cur.value.plan.stu_sort = stuGradeSort.value;
+        cur.value.plan.board_sort = boardGradeSort.value;
+        if (boardRows.value && boardRows.value.length) {
+          cur.value.plan.board_order = boardRows.value.map(r => r.sid).join(',');
+        }
+      }
       const conflicts = conflictList.value;
       if (conflicts.length) {
         const lines = conflicts.slice(0, 10).map(x =>
@@ -3951,12 +3980,20 @@ const Exam = {
     function pushImage() {
       busy.value = true;
       pushingImage.value = true;
-      http.post('/exam/plans/' + pid() + '/push-image', {})
+      // 先落库当前排序，保证重推的截图顺序与页面一致（publish 已 persist，这里覆盖单独补推场景）
+      if (cur.value && cur.value.plan && boardRows.value && boardRows.value.length) {
+        cur.value.plan.board_order = boardRows.value.map(r => r.sid).join(',');
+        cur.value.plan.board_sort = boardGradeSort.value;
+        cur.value.plan.stu_sort = stuGradeSort.value;
+      }
+      const doPush = () => http.post('/exam/plans/' + pid() + '/push-image', {})
         .then(r => {
           pubReport.value = { note: r.data && r.data.note, image_only: true,
                               teachers: { sent: r.data.sent || [] }, students: { sent: [] },
                               failed: r.data.failed || [], skipped: r.data.skipped || [] };
-        })
+        });
+      (savePlan ? savePlan() : Promise.resolve())
+        .then(doPush)
         .catch(e => alert('图片推送失败：' + errText(e)))
         .finally(() => { busy.value = false; pushingImage.value = false; });
     }

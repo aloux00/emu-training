@@ -345,6 +345,21 @@ def _migrate():
                 if "can_proctor" not in tcols:
                     cur.execute("ALTER TABLE teacher ADD COLUMN can_proctor INTEGER NOT NULL DEFAULT 1")
                 cur.execute("PRAGMA user_version=12")
+            # 一次性迁移 v13：技能考核草稿/导出/截图的考生排序状态
+            # board_order=按当前显示顺序保存的 student_id 串（导出与钉钉截图据此排列，做到所见即所得）
+            # board_sort / stu_sort=草稿表与选考生列表的年级排序模式，重开计划时还原，避免每次重排
+            cur.execute("PRAGMA user_version")
+            ver = (cur.fetchone() or [0])[0] or 0
+            if ver < 13:
+                cur.execute("PRAGMA table_info(examplan)")
+                ecols = [r[1] for r in cur.fetchall()]
+                if "board_order" not in ecols:
+                    cur.execute("ALTER TABLE examplan ADD COLUMN board_order TEXT NOT NULL DEFAULT ''")
+                if "board_sort" not in ecols:
+                    cur.execute("ALTER TABLE examplan ADD COLUMN board_sort INTEGER NOT NULL DEFAULT 0")
+                if "stu_sort" not in ecols:
+                    cur.execute("ALTER TABLE examplan ADD COLUMN stu_sort INTEGER NOT NULL DEFAULT 0")
+                cur.execute("PRAGMA user_version=13")
             conn.commit()
     except Exception as e:
         # fail-fast：迁移失败绝不能带病启动——残缺 schema 会让后续请求随机 500，

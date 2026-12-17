@@ -67,6 +67,28 @@ def _cand_dict(c: models.ExamCandidate, all_seqs: list) -> dict:
     }
 
 
+def _order_by_board(items, board_order, key=lambda c: c.student_id):
+    """按保存的「草稿表考生显示顺序」(student_id 逗号串)排列考生对象。
+
+    - board_order 为空：原样返回调用方已有顺序（老数据保持既有行为：导出按 sort、截图按姓名）。
+    - 列出的按 board_order 顺序排；未列出的排到末尾并保持彼此原有相对顺序（稳定排序）。
+    用于导出 Excel 与钉钉轮转表截图，做到「页面上看到的顺序 = 导出/发送的顺序」。
+    """
+    order = [int(x) for x in (board_order or "").split(",") if x.strip().isdigit()]
+    if not order:
+        return list(items)
+    rank = {sid: i for i, sid in enumerate(order)}
+    tail = len(order) + 1000
+    def sid_of(obj):
+        try:
+            return int(key(obj) or 0)
+        except (AttributeError, TypeError, ValueError):
+            return 0
+    indexed = list(enumerate(items))
+    indexed.sort(key=lambda t: (rank.get(sid_of(t[1]), tail), t[0]))
+    return [x for _, x in indexed]
+
+
 def _resolve_capacity(stations, cands, pool, tick, auto_scale=True, target_min=0):
     """按考生人数推导各站的考位数与监考人数（瓶颈自动扩容）。
 
@@ -837,7 +859,7 @@ def export_xlsx(pid: int, s: Session = Depends(_session), _=Depends(auth.staff_o
     ws = wb.active
     ws.title = "考务安排"
 
-    rows = [c for c in cands if getattr(c, "is_out", True)]
+    rows = _order_by_board([c for c in cands if getattr(c, "is_out", True)], p.board_order)
     by_cand = {}
     for x in slots:
         by_cand.setdefault(x.candidate_id, []).append(x)
@@ -999,10 +1021,11 @@ def update_plan(pid: int, payload: dict, s: Session = Depends(_session), _=Depen
     p = s.get(models.ExamPlan, pid)
     if not p:
         raise HTTPException(404, "考核计划不存在")
-    for k in ("name", "exam_date", "start_time", "note", "status"):
+    for k in ("name", "exam_date", "start_time", "note", "status", "board_order"):
         if k in payload:
             setattr(p, k, payload[k])
-    for k in ("tick_min", "gap_min", "duty_min", "split_size", "expand_penalty"):
+    for k in ("tick_min", "gap_min", "duty_min", "split_size", "expand_penalty",
+              "board_sort", "stu_sort"):
         if k in payload:
             setattr(p, k, int(payload[k] or 0))
     if "auto_scale" in payload:
@@ -1407,10 +1430,14 @@ def _render_rotation_png(p, slots, st_map, cands, tick):
     d.line([(margin, top + head_h - 4), (W - margin, top + head_h - 4)],
            fill="#bbbbbb", width=1)
 
-    # 考生行（按姓名排序，与导出 Excel 一致）：一人一行，行内画所有时段块
-    order = sorted({c.id: c for c in
-                    (cands.get(x.candidate_id) for x in slots) if c}.values(),
-                   key=lambda c: c.name)
+    # 考生行：优先按保存的草稿显示顺序（board_order），与页面/导出 Excel 一致；
+    # 未保存过顺序的老计划退回按姓名排，保持既有行为。一人一行，行内画所有时段块。
+    cand_order = list({c.id: c for c in
+                       (cands.get(x.candidate_id) for x in slots) if c}.values())
+    board_order = getattr(p, "board_order", "") or ""
+    order = _order_by_board(cand_order, board_order)
+    if not board_order:               # 老计划无保存顺序时维持按姓名
+        order = sorted(cand_order, key=lambda c: c.name)
     y = top + head_h
     for c in order:
         d.text((margin + 4, y + row_h // 2 - 9), c.name, font=f_name, fill="#222222")

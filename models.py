@@ -228,6 +228,9 @@ class ExamPlan(SQLModel, table=True):
     status: str = "draft"       # draft / published
     note: str = ""
     created_at: str = ""
+    board_order: str = ""       # 草稿表考生显示顺序（student_id 逗号串）；导出/钉钉截图据此排列
+    board_sort: int = 0         # 草稿表年级排序模式 0=原序 / 1=升序 / -1=降序
+    stu_sort: int = 0           # 选考生列表年级排序模式 0/1/-1
 
 
 class ExamStation(SQLModel, table=True):
