@@ -213,9 +213,32 @@ select.input{padding:6px 8px;height:auto;min-height:38px;line-height:1.35;}
 .board-tools button{cursor:pointer;border:1px solid var(--border);background:#fff;border-radius:4px;padding:0 6px;line-height:18px;color:#334155;}
 .board-tools button:hover{background:#f1f5f9;}
 .board-tools .tip{margin-left:auto;color:#94a3b8;}
-.dt-cols{display:grid;grid-template-columns:1fr 1fr;gap:0 24px;align-items:start;}
-.dt-col{min-width:0;}
-@media(max-width:900px){.dt-cols{grid-template-columns:1fr;}}
+.dt-wrap{max-width:1160px;}
+.dt-head{display:flex;align-items:baseline;gap:12px;margin-bottom:12px;}
+.dt-head h3{margin:0;}
+.dt-panel{background:#fff;border:1px solid var(--border);border-radius:10px;margin-bottom:16px;overflow:hidden;}
+.dt-panel-hd{display:flex;align-items:center;gap:9px;padding:12px 16px;border-bottom:1px solid var(--border);background:#fbfcfe;}
+.dt-panel-hd h4{margin:0;font-size:15px;font-weight:600;color:var(--text);}
+.dt-dot{width:9px;height:9px;border-radius:50%;flex-shrink:0;}
+.dt-sub{color:#94a3b8;font-size:12px;}
+.dt-hd-right{margin-left:auto;}
+.dt-panel-bd{padding:16px;}
+.dt-grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 18px;align-items:start;}
+.dt-lower{align-items:stretch;}
+.dt-actions{display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin-top:4px;}
+.dt-sep{width:1px;height:22px;background:var(--border);}
+.dt-extra{border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px;background:#fcfdfe;}
+.dt-extra-hd{display:flex;gap:8px;align-items:center;margin-bottom:10px;}
+.dt-extra-no{width:20px;height:20px;border-radius:50%;background:#ede9fe;color:#6d28d9;font-size:12px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}
+.dt-del{color:#c0392b;cursor:pointer;white-space:nowrap;}
+.dt-switches{display:flex;flex-wrap:wrap;gap:8px 20px;margin:2px 0 12px;}
+.dt-inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;}
+.dt-help{margin-bottom:12px;border:1px solid #dbeafe;background:#f8fbff;border-radius:8px;padding:8px 10px;font-size:12px;color:#475569;}
+.dt-help summary{cursor:pointer;color:var(--primary);font-weight:500;}
+.dt-help>div{margin-top:8px;line-height:1.7;}
+.dt-help-full>summary{padding:12px 16px;}
+.dt-help-full .dt-panel-bd{line-height:1.8;font-size:13px;color:#475569;}
+@media(max-width:980px){.dt-grid2{grid-template-columns:1fr;}}
 .st-grid{display:grid;grid-template-columns:16px 1fr 46px 36px 36px 30px;gap:6px;align-items:center;padding:5px 6px;border:1px solid var(--border);border-left:4px solid #ccc;border-radius:7px;margin-bottom:6px;}
 .st-grid.off{opacity:.45;}
 .st-grid input[type=number],.st-grid input[type=text]{width:100%;padding:3px 5px;font-size:12px;text-align:center;}
@@ -2236,117 +2259,122 @@ const ScheduleView = {
 
 const DingTalk = {
   template: `
-  <div class="card" style="max-width:1100px">
-    <h3>钉钉群机器人配置</h3>
-    <div class="banner banner-info" style="margin-bottom:12px">密钥安全保存：Webhook token、加签 Secret、AppSecret 在数据库与页面中均已脱敏（仅显示末 4 位）。保存时<b>保持掩码不动 = 维持原密钥</b>，输入新值 = 更新，清空 = 删除。</div>
-    <div class="dt-cols">
-    <div class="dt-col">
-    <div class="field"><label>Webhook 地址</label><input class="input" v-model="cfg.webhook_url" placeholder="https://oapi.dingtalk.com/robot/send?access_token=xxx"/></div>
-    <div class="field"><label>加签 Secret（可选）</label>
-      <div style="display:flex;gap:8px">
-        <input class="input" :type="showSecret?'text':'password'" v-model="cfg.secret" style="flex:1" placeholder="SEC 开头的密钥"/>
-        <button class="btn btn-ghost" @click="showSecret=!showSecret">{{showSecret?'隐藏':'显示'}}</button>
-      </div></div>
-    <div class="field"><label>安全关键词（机器人若设置了关键词校验，推送会自动带上第一个关键词；多个用逗号分隔）</label>
-      <input class="input" v-model="cfg.keywords" placeholder="课程表,叮咚！"/></div>
-    <div class="field"><label class="switch"><span><input type="checkbox" v-model="cfg.enabled"/> 启用推送</span></label></div>
-    <div style="display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap">
-      <button class="btn" @click="save">保存</button>
-      <button class="btn btn-ghost" @click="test" :disabled="testing">{{testing?'测试中…':'发送测试消息'}}</button>
-      <span class="muted">|</span>
-      <input class="input" style="width:110px" v-model="dmMonth" placeholder="2026-12（空=全部）"/>
-      <button class="btn btn-ghost" @click="pushDm" :disabled="dmPushing">{{dmPushing?'推送中…':'推送单聊待填清单'}}</button>
-      <button class="btn btn-ghost" @click="checkMatch" :disabled="matching">{{matching?'核对方手机号…':'手机号匹配自查'}}</button>
-      <span class="muted">{{note}}</span>
-    </div>
-    <div v-if="matchRes" class="banner" :class="matchRes.ok?'banner-info':'banner-err'" style="margin-top:10px">
-      <div style="font-weight:600">{{ matchRes.note }}</div>
-      <div v-if="matchRes.unmatched && matchRes.unmatched.length" style="margin-top:6px;max-height:220px;overflow:auto;font-size:12px;line-height:1.7">
-        <div v-for="(u,i) in matchRes.unmatched" :key="i">{{ u.kind }} {{ u.name }}（{{ u.phone || '无手机号' }}）：{{ u.reason }}</div>
+  <div class="dt-wrap">
+    <div class="dt-head"><h3>钉钉集成设置</h3><span class="muted" style="font-size:12px">群机器人推送 · 单聊填报 · 日程提醒</span></div>
+    <div class="banner banner-info" style="margin-bottom:14px">密钥安全保存：Webhook token、加签 Secret、AppSecret 在数据库与页面中均已脱敏（仅显示末 4 位）。保存时<b>保持掩码不动 = 维持原密钥</b>，输入新值 = 更新，清空 = 删除。</div>
+
+    <section class="dt-panel">
+      <div class="dt-panel-hd">
+        <span class="dt-dot" style="background:#185FA5"></span>
+        <h4>主群机器人</h4>
+        <span class="dt-sub">发布课表时推送到主教学群</span>
+        <label class="switch dt-hd-right"><span><input type="checkbox" v-model="cfg.enabled"/> 启用推送</span></label>
       </div>
-    </div>
-    <div class="muted" style="margin-top:8px;line-height:1.6;font-size:12px">
-      <b>单聊待填清单</b>：机器人逐个私聊每位老师，内容是他自己那几节待填课程；老师<b>直接回复「12-03 课程名」</b>即可填报，不用 @、不用打开网页、不需要任何对外地址。<br>
-      一节课有多位老师时，<b>只会推给一位责任人</b>（讲课老师；讲课老师未登记手机号才顺延给本课主阅/评审/指导），
-      因此不会出现两位老师各推一遍、课程名来回覆盖的情况。其余角色仍能在钉钉日历里看到这节课。
-    </div>
-    <div v-if="msg" class="banner" :class="'banner-'+msg.type" style="margin-top:14px">{{msg.text}}</div>
-    </div><!--/dt-col-L-->
-    <div class="dt-col">
-    <div style="margin:0 0 10px;padding-top:0">
-      <strong>其他钉钉群（总课表同步推送）</strong>
-      <div class="muted" style="margin:4px 0 8px;line-height:1.6">
-        发布课表时，除上面的主群外，还会推送到这里<b>勾选「启用推送」</b>的群。操作方法：在每个钉钉群的
-        「群设置 → 机器人 → 添加机器人 → 自定义」里各添加一个机器人，把各自的 Webhook 地址填到下面。
-        每个群的加签 Secret / 关键词相互独立；取消勾选即可停用该群推送。保存成功后 Webhook 只显示末 4 位
-        （保持掩码不动 = 维持原地址）；没填写的空白卡片保存时自动忽略；「删除该群」后点保存才真正删除。
-      </div>
-      <div v-for="(w,i) in extras" :key="w.id || ('new'+i)"
-           style="border:1px solid var(--border);border-radius:8px;padding:10px;margin:8px 0">
-        <div style="display:flex;gap:10px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
-          <input class="input" style="width:180px" v-model="w.name" placeholder="群名称（如：教研室群）"/>
-          <label class="switch"><span><input type="checkbox" v-model="w.enabled"/> 启用推送</span></label>
-          <a @click="delExtra(i)" style="margin-left:auto;color:#c0392b;cursor:pointer">删除该群</a>
+      <div class="dt-panel-bd">
+        <div class="field"><label>Webhook 地址</label><input class="input" v-model="cfg.webhook_url" placeholder="https://oapi.dingtalk.com/robot/send?access_token=xxx"/></div>
+        <div class="dt-grid2">
+          <div class="field"><label>加签 Secret（可选）</label>
+            <div style="display:flex;gap:8px">
+              <input class="input" :type="showSecret?'text':'password'" v-model="cfg.secret" style="flex:1;margin-bottom:0" placeholder="SEC 开头的密钥"/>
+              <button class="btn btn-ghost" @click="showSecret=!showSecret">{{showSecret?'隐藏':'显示'}}</button>
+            </div></div>
+          <div class="field"><label>安全关键词（若机器人设置了关键词校验，推送会自动带上第一个关键词；多个用逗号分隔）</label>
+            <input class="input" v-model="cfg.keywords" placeholder="课程表,叮咚！" style="margin-bottom:0"/></div>
         </div>
-        <div class="field"><label>Webhook 地址</label>
-          <input class="input" v-model="w.webhook_url" placeholder="https://oapi.dingtalk.com/robot/send?access_token=xxx"/></div>
-        <div class="field"><label>加签 Secret（可选）</label>
-          <input class="input" type="password" v-model="w.secret" placeholder="SEC 开头的密钥，未开启加签则留空"/></div>
-        <div class="field"><label>安全关键词</label>
-          <input class="input" v-model="w.keywords" placeholder="课程表"/></div>
+        <div class="dt-actions">
+          <button class="btn" @click="save">保存配置</button>
+          <button class="btn btn-ghost" @click="test" :disabled="testing">{{testing?'测试中…':'发送测试消息'}}</button>
+          <span class="dt-sep"></span>
+          <input class="input" style="width:120px;margin:0" v-model="dmMonth" placeholder="2026-12（空=全部）"/>
+          <button class="btn btn-ghost" @click="pushDm" :disabled="dmPushing">{{dmPushing?'推送中…':'推送单聊待填清单'}}</button>
+          <button class="btn btn-ghost" @click="checkMatch" :disabled="matching">{{matching?'核对方手机号…':'手机号匹配自查'}}</button>
+          <span class="muted">{{note}}</span>
+        </div>
+        <div v-if="matchRes" class="banner" :class="matchRes.ok?'banner-info':'banner-err'" style="margin-top:12px">
+          <div style="font-weight:600">{{ matchRes.note }}</div>
+          <div v-if="matchRes.unmatched && matchRes.unmatched.length" style="margin-top:6px;max-height:220px;overflow:auto;font-size:12px;line-height:1.7">
+            <div v-for="(u,i) in matchRes.unmatched" :key="i">{{ u.kind }} {{ u.name }}（{{ u.phone || '无手机号' }}）：{{ u.reason }}</div>
+          </div>
+        </div>
       </div>
-      <button class="btn btn-ghost" @click="addExtra">+ 添加群</button>
+    </section>
+
+    <div class="dt-grid2">
+      <section class="dt-panel">
+        <div class="dt-panel-hd">
+          <span class="dt-dot" style="background:#7c3aed"></span>
+          <h4>其他钉钉群</h4>
+          <span class="dt-sub">总课表同步推送</span>
+        </div>
+        <div class="dt-panel-bd">
+          <details class="dt-help"><summary>配置说明（展开查看）</summary>
+            <div>发布课表时，除上面的主群外，还会推送到这里<b>勾选「启用推送」</b>的群。操作方法：在每个钉钉群的「群设置 → 机器人 → 添加机器人 → 自定义」里各添加一个机器人，把各自的 Webhook 地址填到下面。每个群的加签 Secret / 关键词相互独立；取消勾选即可停用该群推送。保存成功后 Webhook 只显示末 4 位（保持掩码不动 = 维持原地址）；没填写的空白卡片保存时自动忽略；「删除该群」后点保存才真正删除。</div>
+          </details>
+          <div v-for="(w,i) in extras" :key="w.id || ('new'+i)" class="dt-extra">
+            <div class="dt-extra-hd">
+              <span class="dt-extra-no">{{i+1}}</span>
+              <input class="input" style="flex:1;margin:0" v-model="w.name" placeholder="群名称（如：教研室群）"/>
+              <label class="switch"><span><input type="checkbox" v-model="w.enabled"/> 启用</span></label>
+              <a @click="delExtra(i)" class="dt-del">删除</a>
+            </div>
+            <div class="field"><label>Webhook 地址</label><input class="input" v-model="w.webhook_url" placeholder="https://oapi.dingtalk.com/robot/send?access_token=xxx"/></div>
+            <div class="dt-grid2">
+              <div class="field"><label>加签 Secret（可选）</label><input class="input" type="password" v-model="w.secret" placeholder="SEC 开头，未加签留空"/></div>
+              <div class="field"><label>安全关键词</label><input class="input" v-model="w.keywords" placeholder="课程表"/></div>
+            </div>
+          </div>
+          <button class="btn btn-ghost" @click="addExtra">+ 添加群</button>
+        </div>
+      </section>
+
+      <section class="dt-panel">
+        <div class="dt-panel-hd">
+          <span class="dt-dot" style="background:#0d9488"></span>
+          <h4>日程提醒与机器人</h4>
+          <span class="dt-sub">待办 / 日历 / 群指令</span>
+        </div>
+        <div class="dt-panel-bd">
+          <details class="dt-help"><summary>权限与配置说明（展开查看）</summary>
+            <div>启用后，发布课表时会自动为每节课的讲课老师/主阅/评审创建一条「钉钉待办」，到期自动提醒。需先在 <a href="https://open-dev.dingtalk.com" target="_blank" style="color:var(--primary)">钉钉开发者后台</a> 创建「企业内部应用」，获取 AppKey/AppSecret，并开通权限：<b>待办（Todo 任务读写）</b>、<b>通讯录个人信息读权限（含手机号）</b>；同时在教师管理里填写各教师的钉钉手机号。</div>
+            <div style="margin-top:6px">日程同步需开通权限：<b>日历写权限（Calendar.Event.Write）</b>。每节课只建一条日程，挂在讲课老师日历上，主阅/评审/指导作为参与人一并邀请；重复发布时内容没变不会重复创建，课程改名/改期会原地更新，课程删除会自动删日程。</div>
+            <div style="margin-top:6px">需在 <a href="https://open-dev.dingtalk.com" target="_blank" style="color:var(--primary)">钉钉开发者后台</a> 该应用下添加「机器人」能力，消息接收模式选 <b>Stream 模式</b>，并把机器人加进教学群。<br><b>老师可用指令</b>（群聊 @机器人，或私聊直接发，不用 @）：<br><b>列表</b>（待填报的课）｜<b>课表</b> / <b>课表 12月</b>（本人某月全部课程）｜<b>本周</b> / <b>下周</b>｜<b>今天</b> / <b>明天</b>（全院当日课表，未登记手机号也能查）<br><b>12-03 课程名</b>（填报）｜<b>改 12-03 新名</b>（修改）｜<b>催办</b>（列出未填并 @ 相关老师）<br><b>提醒 12-05 14:00 事情</b>（加到本人钉钉日历）｜<b>待办 12-05 事情</b>（建本人待办）｜<b>请假 12-03 至 12-05</b>（登记请假，下次排课自动避开）<br>需开通权限：根据手机号获取 userid（qyapi_get_member_by_mobile）；自助日程/待办另需<b>日历写权限</b>与<b>待办写权限</b>。</div>
+          </details>
+          <div class="dt-grid2">
+            <div class="field"><label>企业应用 AppKey</label><input class="input" v-model="cfg.app_key" style="margin-bottom:0"/></div>
+            <div class="field"><label>企业应用 AppSecret</label>
+              <div style="display:flex;gap:8px">
+                <input class="input" :type="showSecret?'text':'password'" v-model="cfg.app_secret" style="flex:1;margin-bottom:0"/>
+                <button class="btn btn-ghost" @click="showSecret=!showSecret">{{showSecret?'隐藏':'显示'}}</button>
+              </div></div>
+          </div>
+          <div class="field" style="margin-top:12px"><label>系统对外访问地址（老师点待办跳转填报讲课内容用，如 http://192.168.1.10:8000）</label><input class="input" v-model="cfg.todo_base_url" placeholder="http://内网IP:8000" style="margin-bottom:0"/></div>
+          <div class="dt-switches">
+            <label class="switch"><span><input type="checkbox" v-model="cfg.todo_enabled"/> 发布时创建待办 + 预推提醒</span></label>
+            <label class="switch"><span><input type="checkbox" v-model="cfg.bot_enabled"/> 启用群机器人填报</span></label>
+            <label class="switch"><span><input type="checkbox" v-model="cfg.calendar_enabled"/> 同步钉钉日历日程</span></label>
+          </div>
+          <div class="dt-inline">
+            <span class="muted">每节课时长</span>
+            <input class="input" style="width:72px;margin:0" type="number" min="15" max="240" v-model.number="cfg.event_duration"/>
+            <span class="muted">分钟　开始前</span>
+            <input class="input" style="width:72px;margin:0" type="number" min="0" max="120" v-model.number="cfg.event_reminder_min"/>
+            <span class="muted">分钟提醒（0=不提醒）</span>
+          </div>
+          <div class="field"><label>多次提醒档位（课程开始前第 N 天各提醒一次，逗号分隔，如 10,7,3）</label>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input class="input" v-model="cfg.reminder_days" style="width:160px;margin:0" placeholder="10,7,3"/>
+              <span class="muted" style="font-size:12px">发布课表时一次性预推各档到期提醒待办（含课程名，未填报显示「自定义」），到提醒日 08:00 由钉钉自动提醒，无需系统常驻运行</span>
+            </div></div>
+        </div>
+      </section>
     </div>
-    <div style="border-top:1px dashed var(--border);margin:14px 0 10px;padding-top:10px">
-      <strong>日程提醒（可选）</strong>
-      <div class="muted" style="margin:4px 0 8px;line-height:1.6">
-        启用后，发布课表时会自动为每节课的讲课老师/主阅/评审创建一条「钉钉待办」，到期自动提醒。
-        需先在 <a href="https://open-dev.dingtalk.com" target="_blank" style="color:var(--primary)">钉钉开发者后台</a>
-        创建「企业内部应用」，获取 AppKey/AppSecret，并开通权限：<b>待办（Todo 任务读写）</b>、
-        <b>通讯录个人信息读权限（含手机号）</b>；同时在教师管理里填写各教师的钉钉手机号。
-      </div>
-      <div class="field"><label>企业应用 AppKey</label><input class="input" v-model="cfg.app_key"/></div>
-      <div class="field"><label>企业应用 AppSecret</label>
-        <div style="display:flex;gap:8px">
-          <input class="input" :type="showSecret?'text':'password'" v-model="cfg.app_secret" style="flex:1"/>
-          <button class="btn btn-ghost" @click="showSecret=!showSecret">{{showSecret?'隐藏':'显示'}}</button>
-        </div></div>
-      <div class="field"><label>系统对外访问地址（老师点待办跳转填报讲课内容用，如 http://192.168.1.10:8000）</label>
-        <input class="input" v-model="cfg.todo_base_url" placeholder="http://内网IP:8000"/></div>
-      <div class="field"><label class="switch"><span><input type="checkbox" v-model="cfg.todo_enabled"/> 发布课表时自动创建待办 + 预推到期提醒</span></label></div>
-      <div class="field"><label class="switch"><span><input type="checkbox" v-model="cfg.bot_enabled"/> 启用群机器人（老师群里 @机器人 直接填报课程名）</span></label></div>
-      <div class="field"><label class="switch"><span><input type="checkbox" v-model="cfg.calendar_enabled"/> 发布课表时同步为「钉钉日历日程」（老师手机日历直接看到课程）</span></label></div>
-      <div class="field" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-        <span class="muted">每节课时长</span>
-        <input class="input" style="width:80px" type="number" min="15" max="240" v-model.number="cfg.event_duration"/>
-        <span class="muted">分钟　开始前</span>
-        <input class="input" style="width:80px" type="number" min="0" max="120" v-model.number="cfg.event_reminder_min"/>
-        <span class="muted">分钟提醒（0=不提醒）</span>
-      </div>
-      <div class="muted" style="margin:-6px 0 10px;line-height:1.6;font-size:12px">
-        日程同步需开通权限：<b>日历写权限（Calendar.Event.Write）</b>。每节课只建一条日程，挂在讲课老师日历上，
-        主阅/评审/指导作为参与人一并邀请；重复发布时内容没变不会重复创建，课程改名/改期会原地更新，课程删除会自动删日程。
-      </div>
-      <div class="muted" style="margin:-6px 0 10px;line-height:1.6;font-size:12px">
-        需在 <a href="https://open-dev.dingtalk.com" target="_blank" style="color:var(--primary)">钉钉开发者后台</a>
-        该应用下添加「机器人」能力，消息接收模式选 <b>Stream 模式</b>，并把机器人加进教学群。<br>
-        <b>老师可用指令</b>（群聊 @机器人，或私聊直接发，不用 @）：<br>
-        <b>列表</b>（待填报的课）｜<b>课表</b> / <b>课表 12月</b>（本人某月全部课程）｜<b>本周</b> / <b>下周</b>｜
-        <b>今天</b> / <b>明天</b>（全院当日课表，未登记手机号也能查）<br>
-        <b>12-03 课程名</b>（填报）｜<b>改 12-03 新名</b>（修改）｜<b>催办</b>（列出未填并 @ 相关老师）<br>
-        <b>提醒 12-05 14:00 事情</b>（加到本人钉钉日历）｜<b>待办 12-05 事情</b>（建本人待办）｜
-        <b>请假 12-03 至 12-05</b>（登记请假，下次排课自动避开）<br>
-        需开通权限：根据手机号获取 userid（qyapi_get_member_by_mobile）；自助日程/待办另需
-        <b>日历写权限</b>与<b>待办写权限</b>。
-      </div>
-      <div class="field"><label>多次提醒档位（课程开始前第 N 天各提醒一次，逗号分隔，如 10,7,3）</label>
-        <div style="display:flex;gap:8px;align-items:center">
-          <input class="input" v-model="cfg.reminder_days" style="width:160px" placeholder="10,7,3"/>
-          <span class="muted">发布课表时一次性预推各档到期提醒待办（含课程名，未填报显示「自定义」），到提醒日 08:00 由钉钉自动提醒，无需系统常驻运行</span>
-        </div></div>
-    </div>
-    </div><!--/dt-col-R-->
-    </div><!--/dt-cols-->
+
+    <details class="dt-panel dt-help-full">
+      <summary class="dt-panel-hd"><span class="dt-dot" style="background:#64748b"></span><h4>单聊待填清单说明</h4><span class="dt-sub">点击展开</span></summary>
+      <div class="dt-panel-bd"><b>单聊待填清单</b>：机器人逐个私聊每位老师，内容是他自己那几节待填课程；老师<b>直接回复「12-03 课程名」</b>即可填报，不用 @、不用打开网页、不需要任何对外地址。<br>一节课有多位老师时，<b>只会推给一位责任人</b>（讲课老师；讲课老师未登记手机号才顺延给本课主阅/评审/指导），因此不会出现两位老师各推一遍、课程名来回覆盖的情况。其余角色仍能在钉钉日历里看到这节课。</div>
+    </details>
+
+    <div v-if="msg" class="banner" :class="'banner-'+msg.type" style="margin-top:14px">{{msg.text}}</div>
   </div>`,
   setup(){ const cfg=reactive({webhook_url:'',secret:'',keywords:'课程表',enabled:false,app_key:'',app_secret:'',todo_base_url:'',todo_enabled:false,reminder_days:'10,7,3',bot_enabled:false,calendar_enabled:false,event_duration:60,event_reminder_min:15}); const note=ref('');
     const testing=ref(false); const msg=ref(null); const showSecret=ref(false);
