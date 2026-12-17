@@ -186,8 +186,12 @@ select.input{padding:6px 8px;height:auto;min-height:38px;line-height:1.35;}
 /* ===== 技能考核考务 ===== */
 .exam-board{overflow:auto;max-height:64vh;border-top:1px solid var(--border);}
 .exam-board table{border-collapse:separate;border-spacing:0;font-size:var(--bfs,12px);table-layout:fixed;}
+.exam-board table.fit{width:100%;}
 .exam-board th,.exam-board td{border-right:1px solid #eef0f3;border-bottom:1px solid #eef0f3;padding:0;height:var(--brh,30px);}
 .exam-board th{background:#f8fafc;color:#475569;font-weight:500;padding:5px 6px;position:sticky;top:0;z-index:3;white-space:nowrap;font-size:11px;}
+.exam-board th.tt{white-space:normal;text-align:center;font-size:10px;line-height:1.12;padding:2px 1px;}
+.exam-board th.tt .t1,.exam-board th.tt .t2{display:block;}
+.exam-board th.tt .t2{color:#94a3b8;font-size:9px;}
 .exam-board td.name{position:sticky;left:0;background:#fff;z-index:2;padding:4px 8px;border-right:1px solid var(--border);}
 .exam-board td.name .g{color:#94a3b8;font-size:11px;margin-left:4px;}
 .exam-board .cell{text-align:center;font-size:var(--bfs,12px);font-weight:500;color:#1f2329;}
@@ -2663,19 +2667,20 @@ const Exam = {
             <span>字号</span>
             <button @click="adjBw('font',-1)" title="减小字号">−</button>
             <button @click="adjBw('font',1)" title="增大字号">＋</button>
-            <button @click="resetBw" title="恢复默认列宽/行高/字号">重置布局</button>
-            <span class="tip">拖动表头右缘改列宽 · 拖动考生姓名行底缘改行高 · 设置自动保存到本机</span>
+            <button @click="toggleFit" :title="bw.fit?'当前：时间列自适应填满窗口（点此改为固定列宽）':'当前：固定列宽（点此改为自适应填满窗口）'">{{bw.fit?'✓ 适应宽度':'固定列宽'}}</button>
+            <button @click="resetBw" title="恢复默认布局（自适应宽度）">重置布局</button>
+            <span class="tip">时间列默认自适应填满窗口 · 拖动表头右缘可改固定列宽 · 拖动考生姓名行底缘改行高 · 设置自动保存到本机</span>
           </div>
-          <div class="exam-board" tabindex="0" @keydown="onBoardKey" @click="clearFocus" :style="boardCssVars">
-            <table>
+          <div class="exam-board" ref="boardRef" tabindex="0" @keydown="onBoardKey" @click="clearFocus" :style="boardCssVars">
+            <table :class="{fit:bw.fit}">
               <colgroup>
                 <col :style="{width:bw.name+'px'}"/>
-                <col v-for="i in (result?result.ticks:0)" :key="'cg'+i" :style="{width:bw.tick+'px'}"/>
+                <col v-for="i in (result?result.ticks:0)" :key="'cg'+i" :style="{width:tickW}"/>
                 <col :style="{width:bw.done+'px'}"/>
               </colgroup>
               <thead><tr>
                 <th class="sortable" :class="{on:boardGradeSort!==0}" style="position:sticky;left:0;z-index:4;text-align:left" @click="sortBoardGrade" title="按年级排序：一年级 → 二年级 → 三年级，再点反向，第三次恢复原顺序">考生 / 组别<span class="sort-mark">{{ boardGradeSort===1?'↑':boardGradeSort===-1?'↓':'↕' }}</span><span class="col-rz" @mousedown.stop.prevent="colDragStart('name',$event)" @click.stop title="拖动调整「考生 / 组别」列宽"></span></th>
-                <th v-for="i in (result?result.ticks:0)" :key="'h'+i">{{timeSlot(i-1)}}<span class="col-rz" @mousedown.stop.prevent="colDragStart('tick',$event)" @click.stop title="拖动调整时间列宽（所有时间列等宽）"></span></th>
+                <th class="tt" v-for="i in (result?result.ticks:0)" :key="'h'+i"><span class="t1">{{timeSlot(i-1).split('-')[0]}}</span><span class="t2">~{{timeSlot(i-1).split('-')[1]}}</span><span class="col-rz" @mousedown.stop.prevent="colDragStart('tick',$event)" @click.stop title="拖动调整时间列宽（所有时间列等宽；拖过即切换为固定列宽）"></span></th>
                 <th>已考站<span class="col-rz" @mousedown.stop.prevent="colDragStart('done',$event)" @click.stop title="拖动调整「已考站」列宽"></span></th>
               </tr></thead>
               <tbody>
@@ -3096,7 +3101,7 @@ const Exam = {
 
     // ---- 考务草稿表格布局：列宽 / 行高 / 字号，持久化到 localStorage ----
     const BW_KEY = 'emu-exam-board-layout';
-    const bwDefault = { name: 150, tick: 78, done: 64, rowH: 30, font: 12 };
+    const bwDefault = { name: 150, tick: 78, done: 64, rowH: 30, font: 12, fit: true };
     const bw = reactive({ ...bwDefault });
     try {
       const saved = JSON.parse(localStorage.getItem(BW_KEY) || 'null');
@@ -3104,26 +3109,47 @@ const Exam = {
         ['name','tick','done','rowH','font'].forEach(k => {
           if (typeof saved[k] === 'number' && isFinite(saved[k])) bw[k] = saved[k];
         });
+        if (typeof saved.fit === 'boolean') bw.fit = saved.fit;
       }
     } catch (e) {}
     function saveBw() { try { localStorage.setItem(BW_KEY, JSON.stringify({ ...bw })); } catch (e) {} }
     const boardCssVars = computed(() => ({ '--brh': bw.rowH + 'px', '--bfs': bw.font + 'px' }));
+    // 自适应模式：时间列平分「容器宽 − 姓名列 − 已考站列」，保证所有时间列一屏显示；设最小 34px 防止过窄。
+    const boardRef = ref(null);
+    const boardInnerW = ref(0);
+    function measureBoard() { const el = boardRef.value; if (el) boardInnerW.value = el.clientWidth || 0; }
+    onMounted(() => { measureBoard(); window.addEventListener('resize', measureBoard); });
+    const tickW = computed(() => {
+      if (!bw.fit) return bw.tick + 'px';
+      const ticks = result.value ? result.value.ticks : 0;
+      const avail = (boardInnerW.value || 900) - bw.name - bw.done - 8;
+      const w = ticks > 0 ? Math.floor(avail / ticks) : 78;
+      return Math.max(34, w) + 'px';
+    });
+    function toggleFit() { bw.fit = !bw.fit; saveBw(); if (bw.fit) Vue.nextTick(measureBoard); }
+    // 草稿生成 / 进入第 2 步后重新量容器宽度，保证自适应宽度准确
+    watch([result, step], () => { if (bw.fit) Vue.nextTick(measureBoard); });
+
     function adjBw(key, d) {
-      const lim = { name:[80,360], tick:[42,220], done:[44,240], rowH:[20,72], font:[10,18] }[key];
+      const lim = { name:[80,360], tick:[34,260], done:[44,240], rowH:[20,72], font:[10,18] }[key];
       if (!lim) return;
+      if (key === 'tick' && bw.fit) { bw.tick = parseInt(tickW.value) || 78; bw.fit = false; }
       bw[key] = Math.min(lim[1], Math.max(lim[0], bw[key] + d));
       saveBw();
     }
-    function resetBw() { Object.assign(bw, bwDefault); saveBw(); }
+    function resetBw() { Object.assign(bw, bwDefault); saveBw(); measureBoard(); }
     let _colDrag = null, _rowDrag = null;
     function colDragStart(which, e) {
-      _colDrag = { which, x: e.clientX, w: bw[which] };
+      // 自适应模式下拖时间列：先把当前实际列宽固化，再进入固定列宽模式
+      const startW = (which === 'tick' && bw.fit) ? (parseInt(tickW.value) || 78) : bw[which];
+      if (which === 'tick' && bw.fit) { bw.tick = startW; bw.fit = false; }
+      _colDrag = { which, x: e.clientX, w: startW };
       window.addEventListener('mousemove', colDragMove);
       window.addEventListener('mouseup', colDragEnd);
     }
     function colDragMove(e) {
       if (!_colDrag) return;
-      const lim = { name:[80,360], tick:[42,220], done:[44,240] }[_colDrag.which];
+      const lim = { name:[80,360], tick:[34,260], done:[44,240] }[_colDrag.which];
       bw[_colDrag.which] = Math.min(lim[1], Math.max(lim[0], _colDrag.w + e.clientX - _colDrag.x));
     }
     function colDragEnd() {
@@ -4076,7 +4102,7 @@ const Exam = {
       result, busy, dirty, step,
       stuRows, outCount, countOf, needOf, totalStationVisits, peakNeed, teacherUsed, endTime,
       capText, capAlt, boardRows, boardGradeSort, sortBoardGrade, stuGradeSort, sortStuGrade, sortedStuRows, timeSlot, hhmm, dutyTime, stName, stLoc, stColor, stColorOf, roomName, roomLabel,
-      bw, boardCssVars, adjBw, resetBw, colDragStart, rowDragStart,
+      bw, boardCssVars, tickW, toggleFit, boardRef, measureBoard, adjBw, resetBw, colDragStart, rowDragStart,
       loadPlans, openPlan, back, doCreate, delPlan, goStep, genDefault, regen, onAutoScale, onTickChange, isAdmin: useIsAdmin(),
       bump, setColor, onAlignChange, isLeave, toggleT, toggleSt, allOut, onOutChange, saveDraft, publish, exportCsv, exportXlsx, refreshDuties,
       cellEdit, dragSeg, selRange, isSel, inRange, clearFocus, deleteRange, isEditing, pickCell, openCellPop, onCellStation, onCellRoom, onCellStart, deleteCellSeg,
