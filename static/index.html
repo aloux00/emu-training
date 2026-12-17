@@ -2981,8 +2981,9 @@ const Exam = {
             </p>
             <div v-if="dirty" class="muted" style="color:#c0392b;margin-bottom:8px">有未保存的改动</div>
             <button class="btn" style="width:100%" @click="saveDraft" :disabled="busy">保存草稿</button>
-            <button class="btn" style="width:100%;margin-top:8px;background:#0f6e56" @click="publish" :disabled="busy||!result">
-              发布并钉钉通知老师/考生</button>
+            <button class="btn" style="width:100%;margin-top:8px;background:#0f6e56" @click="publish" :disabled="busy||!result"
+              title="发布并私聊通知老师/考生，同时向已启用的钉钉群推送考核时间与两张图片">
+              发布并钉钉通知老师/考生（含群推送）</button>
             <button class="btn btn-ghost" style="width:100%;margin-top:8px" @click="pushImage" :disabled="busy||!result"
               v-if="cur.plan.status==='published'" title="不重发文字，只把考核轮转表图片发给监考老师和考生">
               {{ pushingImage ? '推送中…' : '重推轮转表图片（不发文字）' }}</button>
@@ -2992,11 +2993,16 @@ const Exam = {
                 已通知老师：{{pubReport.teachers.sent.join('、')}}</div>
               <div v-if="pubReport.students&&pubReport.students.sent&&pubReport.students.sent.length" class="muted">
                 已通知考生：{{pubReport.students.sent.join('、')}}</div>
+              <div v-if="pubReport.groups&&pubReport.groups.sent&&pubReport.groups.sent.length" class="muted">
+                已推送钉钉群：{{pubReport.groups.sent.join('、')}}</div>
+              <div v-if="pubReport.groups&&pubReport.groups.failed&&pubReport.groups.failed.length" style="color:#c0392b;font-size:12px">
+                群推送失败：{{pubReport.groups.failed.map(x=>x.name+'（'+x.error+'）').join('；')}}</div>
               <div v-for="(f,i) in failures" :key="'f'+i" style="color:#c0392b;font-size:12px">{{f}}</div>
               <div v-if="skips.length" class="muted" style="color:#b45309">未推送：{{skips.join('、')}}</div>
             </div>
             <p class="muted" style="font-size:12px;line-height:1.6;margin:10px 0 0">
               发布后计划状态变为「已发布」，老师收到自己的监考时段，考生收到本人轮转顺序；
+              同时向已启用的钉钉群（主群 + 其他钉钉群）推送考核时间、考核轮转表与监考老师任务表图片。
               未登记手机号的师生会列在提示里（可在「学生管理／教师管理」补手机号后重新发布）。
             </p>
           </div>

@@ -1484,6 +1484,142 @@ def _render_rotation_png(p, slots, st_map, cands, tick):
     return bio.getvalue()
 
 
+def _exam_group_msg(p, slots, st_map, n_teachers):
+    """钉钉群推送的「考核时间」文字（markdown）。"""
+    name = p.name or "技能考核"
+    date = p.exam_date or ""
+    wk = ""
+    try:
+        parts = [int(x) for x in date.split("-")[:3]]
+        wk = "（周%s）" % "一二三四五六日"[datetime(parts[0], parts[1], parts[2]).weekday()]
+    except Exception:
+        pass
+    end_min = max((x.end_min for x in slots), default=0)
+    n_stu = len({x.candidate_id for x in slots})
+    lines = ["### 【技能考核】" + name,
+             "**考核时间**：%s%s %s–%s" % (date, wk, p.start_time or "", _hhmm(p.start_time, end_min)),
+             "**考站**："]
+    for st in sorted(st_map.values(), key=lambda s: s.seq):
+        loc = ("（%s）" % st.location) if st.location else ""
+        lines.append("%d. %s%s" % (st.seq, st.name, loc))
+    lines.append("考生 **%d** 人，监考老师 **%d** 人" % (n_stu, n_teachers))
+    lines.append("详见下方《考核轮转表》《监考老师任务表》。")
+    return "\n".join(lines)
+
+
+def _render_duty_png(p, duties, st_map, teachers):
+    """把监考安排渲染成 PNG（考站 / 时间 / 监考老师 / 地点 表格），用于钉钉群推送。
+
+    未安装 Pillow 或无监考数据返回 None。
+    """
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        return None
+    if not duties:
+        return None
+
+    def _font(size):
+        for f in (r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf"):
+            try:
+                return ImageFont.truetype(f, size)
+            except Exception:
+                pass
+        return ImageFont.load_default()
+
+    f_title, f_sub, f_head, f_cell = _font(17), _font(12), _font(12), _font(13)
+    tmap = teachers or {}
+
+    rows = []
+    for d in sorted(duties, key=lambda x: (x.station_seq, x.start_min, x.room)):
+        st = st_map.get(d.station_seq)
+        ids = [int(x) for x in (d.teacher_ids or "").split(",") if x.strip().isdigit()]
+        if not ids and d.teacher_id:
+            ids = [d.teacher_id]
+        names = "、".join((tmap[i].name if i in tmap else d.teacher_name) for i in ids) \
+            or (d.teachers or d.teacher_name or "")
+        rows.append((("第%d站 " % d.station_seq) + (st.name if st else ""),
+                     "%s–%s" % (_hhmm(p.start_time, d.start_min), _hhmm(p.start_time, d.end_min)),
+                     names, (st.location if st and st.location else "")))
+
+    tmp = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+    headers = ("考站", "时间", "监考老师", "地点")
+    pad, line_h, margin, title_h, head_h = 12, 24, 12, 30, 28
+    caps = (180, 110, 320, 190)
+
+    def _wrap(text, maxw):
+        out, cur = [], ""
+        for ch in str(text):
+            t = cur + ch
+            if tmp.textlength(t, font=f_cell) <= maxw or not cur:
+                cur = t
+            else:
+                out.append(cur)
+                cur = ch
+        if cur or not out:
+            out.append(cur)
+        return out
+
+    col = [0] * 4
+    for i, h in enumerate(headers):
+        col[i] = int(tmp.textlength(h, font=f_head)) + 2 * pad
+    for r in rows:
+        for i in range(4):
+            col[i] = max(col[i], min(caps[i], int(tmp.textlength(r[i], font=f_cell)) + 2 * pad))
+    wrapped = []
+    for r in rows:
+        wrapped.append([_wrap(r[i], col[i] - 2 * pad) if
+                        tmp.textlength(r[i], font=f_cell) > col[i] - 2 * pad else [r[i]]
+                        for i in range(4)])
+    row_hs = [max(len(c) for c in cells) * line_h + 10 for cells in wrapped]
+
+    W = sum(col) + 2 * margin
+    H = margin + title_h + head_h + sum(row_hs) + margin
+    img = Image.new("RGB", (W, H), "#ffffff")
+    dr = ImageDraw.Draw(img)
+
+    title = p.name or "技能考核"
+    sub = "监考老师任务表   %s %s 开始" % (p.exam_date or "", p.start_time or "")
+    dr.text((margin + 2, margin - 2), title, font=f_title, fill="#222222")
+    tw = dr.textlength(title, font=f_title)
+    dr.text((margin + 2 + tw + 12, margin + 4), sub, font=f_sub, fill="#888888")
+    top = margin + title_h
+
+    # 表头
+    dr.rectangle([margin, top, margin + sum(col), top + head_h], fill="#f2f5f9")
+    x = margin
+    for i, h in enumerate(headers):
+        dr.text((x + pad, top + 7), h, font=f_head, fill="#475569")
+        x += col[i]
+    dr.line([(margin, top), (margin + sum(col), top)], fill="#cfd6df", width=1)
+    dr.line([(margin, top + head_h), (margin + sum(col), top + head_h)], fill="#cfd6df", width=1)
+
+    y = top + head_h
+    for ri, cells in enumerate(wrapped):
+        rh = row_hs[ri]
+        if ri % 2 == 1:
+            dr.rectangle([margin, y, margin + sum(col), y + rh], fill="#fafbfd")
+        x = margin
+        for i, lines in enumerate(cells):
+            ly = y + 6
+            for ln in lines:
+                dr.text((x + pad, ly), ln, font=f_cell, fill="#1f2329")
+                ly += line_h
+            x += col[i]
+        xx = margin
+        for i in range(5):
+            dr.line([(xx, y), (xx, y + rh)], fill="#e2e7ee", width=1)
+            if i < 4:
+                xx += col[i]
+        dr.line([(margin, y + rh), (margin + sum(col), y + rh)], fill="#e2e7ee", width=1)
+        y += rh
+    dr.rectangle([margin, top, margin + sum(col), H - margin], outline="#cfd6df")
+
+    bio = BytesIO()
+    img.save(bio, format="PNG")
+    return bio.getvalue()
+
+
 def _coverage_from_slots(slots, stations, tick):
     """按当前排程算出每站「应该有人监考」的时段（合并规则与 _assign_duty 一致）。"""
     tick = tick or 10
@@ -1698,6 +1834,57 @@ def publish(pid: int, payload: dict = None, s: Session = Depends(_session),
     except Exception as e:
         img_note = "；轮转表图片推送失败：" + str(e)[:90]
     report["note"] += img_note
+
+    # ---- 群推送：考核时间 + 考核轮转表图 + 监考老师任务表图 ----
+    try:
+        from api import _send_robot, _dt_upload_media
+        g_targets = []
+        if cfg and getattr(cfg, "enabled", False) and (getattr(cfg, "webhook_url", "") or "").strip():
+            g_targets.append(cfg)
+        for w in s.exec(select(models.DingTalkWebhook).order_by(models.DingTalkWebhook.id)).all():
+            if w.enabled and (w.webhook_url or "").strip():
+                g_targets.append(w)
+        if not g_targets:
+            report["groups"] = {"sent": [], "failed": [], "skipped": ["未启用任何群机器人"]}
+            report["note"] += "；未启用群推送；"
+        else:
+            # 两张图先上传（同一 media_id 可供所有群共用；markdown 用钉钉官方媒体链接内嵌，无需公网图床）
+            img_links = []
+            png_rot = _render_rotation_png(p, slots, st_map, cands, p.tick_min)
+            png_duty = _render_duty_png(p, duties, st_map, teachers)
+            for label, png in (("考核轮转表", png_rot), ("监考老师任务表", png_duty)):
+                if not png:
+                    report["note"] += "；《%s》未生成（Pillow 未安装？）" % label
+                    continue
+                try:
+                    mid = _dt_upload_media(cfg, token, png, "exam.png", "image")
+                    img_links.append((label,
+                        "https://oapi.dingtalk.com/media/downloadFile?access_token=%s&media_id=%s" % (token, mid)))
+                except Exception as e:
+                    report["note"] += "；《%s》群图片上传失败：%s" % (label, str(e)[:60])
+            gtext = _exam_group_msg(p, slots, st_map, len(by_teacher))
+            g_rep = {"sent": [], "failed": [], "skipped": []}
+            for obj in g_targets:
+                gname = getattr(obj, "name", "") or "主群"
+                r1 = _send_robot(obj, gtext)
+                if not str(r1).startswith("钉钉推送成功"):
+                    g_rep["failed"].append({"name": gname, "error": str(r1)[:120]})
+                    continue
+                bad = []
+                for label, url in img_links:
+                    r2 = _send_robot(obj, "**%s · %s**\n\n![%s](%s)" % (
+                        (p.name or "技能考核"), label, label, url))
+                    if not str(r2).startswith("钉钉推送成功"):
+                        bad.append("%s:%s" % (label, str(r2)[:60]))
+                if bad:
+                    g_rep["failed"].append({"name": gname, "error": "；".join(bad)[:160]})
+                else:
+                    g_rep["sent"].append(gname)
+            report["groups"] = g_rep
+            report["note"] += "；群推送：成功 %d 个%s；" % (
+                len(g_rep["sent"]), ("、失败 %d 个" % len(g_rep["failed"])) if g_rep["failed"] else "")
+    except Exception as e:
+        report["note"] += "；群推送异常：" + str(e)[:90]
 
     report["note"] = report.get("note", "") + "老师 %d 人、考生 %d 人已推送；失败 %d、缺手机号 %d" % (
         len(report["teachers"]["sent"]), len(report["students"]["sent"]),
