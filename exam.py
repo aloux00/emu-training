@@ -696,8 +696,8 @@ def _assign_duty(stations, slots, duty_min, teachers, tick):
 
 # ======================= 接口：计划 =======================
 
-def _default_stations(plan_id):
-    """默认 5 站。
+def _default_stations(plan_id, loc_map=None):
+    """默认 5 站。loc_map: {seq: 地点}，来自上一场考核（新建时自动沿用已填过的考核地点）。
 
     考站性质（决定排程与监考模型）：
     - 第一站 10 分钟、第二站 30 分钟：电脑考试 → 弹性站，机位不设上限，1 名老师可盯多名考生，
@@ -708,10 +708,30 @@ def _default_stations(plan_id):
     cfg = [(1, "第一站", 10, 1, 1, True, "#f7d774"), (2, "第二站", 30, 1, 1, True, "#8ed4a6"),
            (3, "第三站", 30, 2, 2, False, "#9cc6ee"), (4, "第四站", 10, 1, 1, False, "#f2a2a2"),
            (5, "第五站", 10, 1, 1, False, "#c3aee0")]
+    loc_map = loc_map or {}
     return [models.ExamStation(plan_id=plan_id, seq=q, name=n, duration_min=d,
-                               rooms=r, teachers=t, location="", elastic=e, color=c,
+                               rooms=r, teachers=t, location=loc_map.get(q, ""), elastic=e, color=c,
                                align=(q == 2))
             for q, n, d, r, t, e, c in cfg]
+
+
+def _prev_locations(s, plan):
+    """考核地点记忆：按考试日期从新到旧扫历史计划，同序号考站取最近一次填过的非空地点。
+
+    这样在监考表里双击改过的地点，新建下一场考核时默认就能带出来，不必每场重填。
+    """
+    out = {}
+    rows = s.exec(select(models.ExamPlan).where(models.ExamPlan.id != plan.id).order_by(
+        models.ExamPlan.exam_date.desc(), models.ExamPlan.id.desc())).all()
+    for pp in rows:
+        for st in s.exec(select(models.ExamStation).where(
+                models.ExamStation.plan_id == pp.id)).all():
+            if st.seq in out:
+                continue
+            loc = (st.location or "").strip()
+            if loc:
+                out[st.seq] = loc
+    return out
 
 
 @router.get("/plans")
@@ -743,7 +763,7 @@ def create_plan(payload: dict, s: Session = Depends(_session), _=Depends(auth.st
     s.add(p)
     s.commit()
     s.refresh(p)
-    for st in _default_stations(p.id):
+    for st in _default_stations(p.id, _prev_locations(s, p)):
         s.add(st)
     s.commit()
     return {"id": p.id}

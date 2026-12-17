@@ -317,6 +317,9 @@ select.input{padding:6px 8px;height:auto;min-height:38px;line-height:1.35;}
 .exam-duty td.duty-td.dover{outline:2px dashed #185FA5;outline-offset:-3px;background:#eaf4fc !important;}
 .exam-duty td.duty-td.bad{outline:2px solid #d64541;outline-offset:-2px;}
 .exam-duty td.duty-td.bad::after{content:'⚠';position:absolute;top:0;right:2px;font-size:10px;line-height:1;color:#b02020;text-shadow:0 0 3px #fff,0 0 3px #fff;}
+.exam-duty td.duty-loc{color:#64748b;}
+.exam-duty td.duty-loc:hover{background:#f8fafc;}
+.exam-duty .loc-in{width:100%;min-width:120px;font-size:12px;padding:2px 5px;border:1px solid #185FA5;border-radius:4px;outline:none;color:#1f2329;}
 .duty-tools{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11px;color:#64748b;padding:4px 10px 8px;}
 .duty-tools button{cursor:pointer;border:1px solid var(--border);background:#fff;border-radius:4px;padding:0 7px;line-height:18px;color:#334155;}
 .duty-tools button:hover{background:#f1f5f9;}
@@ -2802,7 +2805,7 @@ const Exam = {
             <span class="tip">单击选中 · Shift 连选 · 双击换人 · 拖动交换两站老师 · 方向键移动 · Ctrl+C/X/V · Delete 清空</span>
           </div>
           <table class="exam-duty" v-if="result" tabindex="0" @keydown="onDutyKey" @click.self="dutyClearSel">
-            <thead><tr><th>考站</th><th>时段</th><th>监考老师（双击换人）</th><th>地点</th></tr></thead>
+            <thead><tr><th>考站</th><th>时段</th><th>监考老师（双击换人）</th><th>地点<span style="font-weight:400;color:#94a3b8;font-size:11px">（双击修改）</span></th></tr></thead>
             <tbody>
               <tr v-for="(d,i) in result.duties" :key="'d'+i">
                 <td>{{stName(d.station_seq)}}</td>
@@ -2830,7 +2833,12 @@ const Exam = {
                     <div class="dp-ft"><a @click="dutyEdit=-1">完成</a></div>
                   </div>
                 </td>
-                <td style="color:#64748b">{{stLoc(d.station_seq)}}</td>
+                <td class="duty-loc" :title="'双击修改「' + stName(d.station_seq) + '」的考核地点（同站各行同步，下一场考核沿用）'" @dblclick.stop="openLocEdit(d)">
+                  <input v-if="locEdit && locEdit.seq===d.station_seq" class="loc-in" :name="'duty-loc-'+i" v-model="locEdit.val"
+                    placeholder="考核地点，如 10号楼一楼诊断室"
+                    @click.stop @dblclick.stop @keydown.enter.stop.prevent="saveLocEdit" @keydown.esc.stop="locEdit=null" @blur="saveLocEdit"/>
+                  <span v-else>{{stLoc(d.station_seq)}}</span>
+                </td>
               </tr>
               <tr v-if="!result.duties.length"><td colspan="4" class="muted" style="padding:10px">无监考安排（未勾选老师？）</td></tr>
             </tbody></table>
@@ -3403,6 +3411,7 @@ const Exam = {
 
     function genDefault() {
       if (busy.value) return;
+      if (isPub.value && !confirm('该考核已发布：重新生成会覆盖当前的轮转与监考安排，确定继续？')) return;
       cur.value.plan.auto_scale = false;          // 第二步一律「每站 1 名监考」
       cur.value.stations.forEach(s => { if (s.enabled === false) return; if (!s.elastic) s.rooms = 1; s.teachers = 1; });
       busy.value = true;
@@ -3417,6 +3426,7 @@ const Exam = {
     function scheduleRegen() { clearTimeout(regenTimer); regenTimer = setTimeout(regen, 500); }
     function regen() {
       if (!cur.value || !result.value) return;
+      if (isPub.value && !confirm('该考核已发布：重新排程会覆盖当前的轮转与监考安排，确定继续？')) return;
       busy.value = true;
       saveStations(true)
         .then(() => postGenerate({}))
@@ -3551,6 +3561,30 @@ const Exam = {
       if (tbl && tbl.focus) tbl.focus();
     }
     function openDutyPop(i) { dutyEdit.value = i; dutyFocus.value = i; dutyRange.value = null; }
+    // ---- 监考表：双击地点就地修改（写回考站 location 并落库；同站各行同步，下一场考核新建时自动沿用） ----
+    const locEdit = ref(null);           // {seq, val}
+    function openLocEdit(d) {
+      if (!cur.value || !d) return;
+      const st = (cur.value.stations || []).find(x => x.seq === d.station_seq);
+      if (!st) return;
+      dutyEdit.value = -1;
+      locEdit.value = { seq: d.station_seq, val: st.location || '' };
+      Vue.nextTick(() => {
+        const el = document.querySelector('.exam-duty .loc-in');
+        if (el) { el.focus(); try { el.select(); } catch (e) {} }
+      });
+    }
+    function saveLocEdit() {
+      const e = locEdit.value;
+      if (!e) return;
+      locEdit.value = null;               // 先置空：回车触发保存后输入框卸载，blur 再进来直接返回
+      const st = (cur.value && cur.value.stations || []).find(x => x.seq === e.seq);
+      if (!st) return;
+      const v = String(e.val == null ? '' : e.val).trim();
+      if (v === (st.location || '')) return;
+      st.location = v;
+      saveStations(true).catch(err => alert('地点保存失败：' + errText(err)));
+    }
     function dutyClearSel() { dutyFocus.value = -1; dutyRange.value = null; dutyEdit.value = -1; }
     function dutyCopy() {
       const idx = selectedDutyIdx();
@@ -3639,14 +3673,17 @@ const Exam = {
       if (r.is_out && !r.stations.length) r.stations = cur.value.stations.filter(s => s.enabled !== false).map(s => s.seq);
     }
 
+    const isPub = computed(() => !!(cur.value && cur.value.plan && cur.value.plan.status === 'published'));
     function goStep(n) {
       if (n > 1 && !outCount.value) { alert('请先勾选参加考核的考生'); return; }
       if (n > 2 && !result.value) { alert('请先在第二步生成考务草稿'); return; }
-      if (dirty.value && n !== 4 && !confirm('重新进入该步会重排草稿，第 ④ 步的手工微调将被覆盖，继续？')) return;
+      // 已发布的考核：切步骤只切换视图，绝不自动重排，避免把已发布的安排/监考重置
+      const willRegen = n === 3 && !!result.value && !isPub.value;
+      if (!isPub.value && dirty.value && n !== 4 && !confirm('重新进入该步会重排草稿，第 ④ 步的手工微调将被覆盖，继续？')) return;
       if (step.value === 1 && n > 1) { saveCands().catch(() => {}); }
       step.value = n;
       // 进第三步时按当前考站与考生重排一次，避免拿着旧草稿改
-      if (n === 3 && result.value) regen();
+      if (willRegen) regen();
     }
     function onTickChange() { if (result.value) regen(); }
 
@@ -4156,7 +4193,7 @@ const Exam = {
 
     onMounted(loadPlans);
     return { view, creating, plans, cur, form, teachers, proctorTeachers, students, pickedT, tload, tPickSeq, tName, tBadge, tTip, stTids, toggleStTeacher, nowOf,
-      dutyEdit, dutyLock, needOfSeq, dutyHas, dutyClash, toggleDutyTeacher, recomputeDuties,
+      dutyEdit, dutyLock, locEdit, openLocEdit, saveLocEdit, isPub, needOfSeq, dutyHas, dutyClash, toggleDutyTeacher, recomputeDuties,
       dutyFocus, dutyRange, dutyDragFrom, dutyDragOver, dutyClip, dutyFocusSel, dutyHasSel, dutyInRange, dutyBad,
       pickDuty, openDutyPop, dutyClearSel, dutyCopy, dutyCut, dutyPaste, dutyDelete, dutyDragStart, dutyDropOn, onDutyKey,
       result, busy, dirty, step,
