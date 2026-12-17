@@ -213,6 +213,9 @@ select.input{padding:6px 8px;height:auto;min-height:38px;line-height:1.35;}
 .board-tools button{cursor:pointer;border:1px solid var(--border);background:#fff;border-radius:4px;padding:0 6px;line-height:18px;color:#334155;}
 .board-tools button:hover{background:#f1f5f9;}
 .board-tools .tip{margin-left:auto;color:#94a3b8;}
+.dt-cols{display:grid;grid-template-columns:1fr 1fr;gap:0 24px;align-items:start;}
+.dt-col{min-width:0;}
+@media(max-width:900px){.dt-cols{grid-template-columns:1fr;}}
 .st-grid{display:grid;grid-template-columns:16px 1fr 46px 36px 36px 30px;gap:6px;align-items:center;padding:5px 6px;border:1px solid var(--border);border-left:4px solid #ccc;border-radius:7px;margin-bottom:6px;}
 .st-grid.off{opacity:.45;}
 .st-grid input[type=number],.st-grid input[type=text]{width:100%;padding:3px 5px;font-size:12px;text-align:center;}
@@ -2233,9 +2236,11 @@ const ScheduleView = {
 
 const DingTalk = {
   template: `
-  <div class="card" style="max-width:520px">
+  <div class="card" style="max-width:1100px">
     <h3>钉钉群机器人配置</h3>
     <div class="banner banner-info" style="margin-bottom:12px">密钥安全保存：Webhook token、加签 Secret、AppSecret 在数据库与页面中均已脱敏（仅显示末 4 位）。保存时<b>保持掩码不动 = 维持原密钥</b>，输入新值 = 更新，清空 = 删除。</div>
+    <div class="dt-cols">
+    <div class="dt-col">
     <div class="field"><label>Webhook 地址</label><input class="input" v-model="cfg.webhook_url" placeholder="https://oapi.dingtalk.com/robot/send?access_token=xxx"/></div>
     <div class="field"><label>加签 Secret（可选）</label>
       <div style="display:flex;gap:8px">
@@ -2244,7 +2249,31 @@ const DingTalk = {
       </div></div>
     <div class="field"><label>安全关键词（机器人若设置了关键词校验，推送会自动带上第一个关键词；多个用逗号分隔）</label>
       <input class="input" v-model="cfg.keywords" placeholder="课程表,叮咚！"/></div>
-    <div style="border-top:1px dashed var(--border);margin:14px 0 10px;padding-top:10px">
+    <div class="field"><label class="switch"><span><input type="checkbox" v-model="cfg.enabled"/> 启用推送</span></label></div>
+    <div style="display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap">
+      <button class="btn" @click="save">保存</button>
+      <button class="btn btn-ghost" @click="test" :disabled="testing">{{testing?'测试中…':'发送测试消息'}}</button>
+      <span class="muted">|</span>
+      <input class="input" style="width:110px" v-model="dmMonth" placeholder="2026-12（空=全部）"/>
+      <button class="btn btn-ghost" @click="pushDm" :disabled="dmPushing">{{dmPushing?'推送中…':'推送单聊待填清单'}}</button>
+      <button class="btn btn-ghost" @click="checkMatch" :disabled="matching">{{matching?'核对方手机号…':'手机号匹配自查'}}</button>
+      <span class="muted">{{note}}</span>
+    </div>
+    <div v-if="matchRes" class="banner" :class="matchRes.ok?'banner-info':'banner-err'" style="margin-top:10px">
+      <div style="font-weight:600">{{ matchRes.note }}</div>
+      <div v-if="matchRes.unmatched && matchRes.unmatched.length" style="margin-top:6px;max-height:220px;overflow:auto;font-size:12px;line-height:1.7">
+        <div v-for="(u,i) in matchRes.unmatched" :key="i">{{ u.kind }} {{ u.name }}（{{ u.phone || '无手机号' }}）：{{ u.reason }}</div>
+      </div>
+    </div>
+    <div class="muted" style="margin-top:8px;line-height:1.6;font-size:12px">
+      <b>单聊待填清单</b>：机器人逐个私聊每位老师，内容是他自己那几节待填课程；老师<b>直接回复「12-03 课程名」</b>即可填报，不用 @、不用打开网页、不需要任何对外地址。<br>
+      一节课有多位老师时，<b>只会推给一位责任人</b>（讲课老师；讲课老师未登记手机号才顺延给本课主阅/评审/指导），
+      因此不会出现两位老师各推一遍、课程名来回覆盖的情况。其余角色仍能在钉钉日历里看到这节课。
+    </div>
+    <div v-if="msg" class="banner" :class="'banner-'+msg.type" style="margin-top:14px">{{msg.text}}</div>
+    </div><!--/dt-col-L-->
+    <div class="dt-col">
+    <div style="margin:0 0 10px;padding-top:0">
       <strong>其他钉钉群（总课表同步推送）</strong>
       <div class="muted" style="margin:4px 0 8px;line-height:1.6">
         发布课表时，除上面的主群外，还会推送到这里<b>勾选「启用推送」</b>的群。操作方法：在每个钉钉群的
@@ -2316,28 +2345,8 @@ const DingTalk = {
           <span class="muted">发布课表时一次性预推各档到期提醒待办（含课程名，未填报显示「自定义」），到提醒日 08:00 由钉钉自动提醒，无需系统常驻运行</span>
         </div></div>
     </div>
-    <div class="field"><label class="switch"><span><input type="checkbox" v-model="cfg.enabled"/> 启用推送</span></label></div>
-    <div style="display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap">
-      <button class="btn" @click="save">保存</button>
-      <button class="btn btn-ghost" @click="test" :disabled="testing">{{testing?'测试中…':'发送测试消息'}}</button>
-      <span class="muted">|</span>
-      <input class="input" style="width:110px" v-model="dmMonth" placeholder="2026-12（空=全部）"/>
-      <button class="btn btn-ghost" @click="pushDm" :disabled="dmPushing">{{dmPushing?'推送中…':'推送单聊待填清单'}}</button>
-      <button class="btn btn-ghost" @click="checkMatch" :disabled="matching">{{matching?'核对方手机号…':'手机号匹配自查'}}</button>
-      <span class="muted">{{note}}</span>
-    </div>
-    <div v-if="matchRes" class="banner" :class="matchRes.ok?'banner-info':'banner-err'" style="margin-top:10px">
-      <div style="font-weight:600">{{ matchRes.note }}</div>
-      <div v-if="matchRes.unmatched && matchRes.unmatched.length" style="margin-top:6px;max-height:220px;overflow:auto;font-size:12px;line-height:1.7">
-        <div v-for="(u,i) in matchRes.unmatched" :key="i">{{ u.kind }} {{ u.name }}（{{ u.phone || '无手机号' }}）：{{ u.reason }}</div>
-      </div>
-    </div>
-    <div class="muted" style="margin-top:8px;line-height:1.6;font-size:12px">
-      <b>单聊待填清单</b>：机器人逐个私聊每位老师，内容是他自己那几节待填课程；老师<b>直接回复「12-03 课程名」</b>即可填报，不用 @、不用打开网页、不需要任何对外地址。<br>
-      一节课有多位老师时，<b>只会推给一位责任人</b>（讲课老师；讲课老师未登记手机号才顺延给本课主阅/评审/指导），
-      因此不会出现两位老师各推一遍、课程名来回覆盖的情况。其余角色仍能在钉钉日历里看到这节课。
-    </div>
-    <div v-if="msg" class="banner" :class="'banner-'+msg.type" style="margin-top:14px">{{msg.text}}</div>
+    </div><!--/dt-col-R-->
+    </div><!--/dt-cols-->
   </div>`,
   setup(){ const cfg=reactive({webhook_url:'',secret:'',keywords:'课程表',enabled:false,app_key:'',app_secret:'',todo_base_url:'',todo_enabled:false,reminder_days:'10,7,3',bot_enabled:false,calendar_enabled:false,event_duration:60,event_reminder_min:15}); const note=ref('');
     const testing=ref(false); const msg=ref(null); const showSecret=ref(false);
