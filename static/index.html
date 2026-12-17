@@ -185,13 +185,21 @@ select.input{padding:6px 8px;height:auto;min-height:38px;line-height:1.35;}
 }
 /* ===== 技能考核考务 ===== */
 .exam-board{overflow:auto;max-height:64vh;border-top:1px solid var(--border);}
-.exam-board table{border-collapse:separate;border-spacing:0;font-size:12px;}
-.exam-board th,.exam-board td{border-right:1px solid #eef0f3;border-bottom:1px solid #eef0f3;padding:0;height:30px;}
+.exam-board table{border-collapse:separate;border-spacing:0;font-size:var(--bfs,12px);table-layout:fixed;}
+.exam-board th,.exam-board td{border-right:1px solid #eef0f3;border-bottom:1px solid #eef0f3;padding:0;height:var(--brh,30px);}
 .exam-board th{background:#f8fafc;color:#475569;font-weight:500;padding:5px 6px;position:sticky;top:0;z-index:3;white-space:nowrap;font-size:11px;}
-.exam-board td.name{position:sticky;left:0;background:#fff;z-index:2;padding:4px 8px;min-width:150px;border-right:1px solid var(--border);}
+.exam-board td.name{position:sticky;left:0;background:#fff;z-index:2;padding:4px 8px;border-right:1px solid var(--border);}
 .exam-board td.name .g{color:#94a3b8;font-size:11px;margin-left:4px;}
-.exam-board .cell{text-align:center;font-size:11px;font-weight:500;color:#1f2329;}
+.exam-board .cell{text-align:center;font-size:var(--bfs,12px);font-weight:500;color:#1f2329;}
 .exam-board .empty{background:repeating-linear-gradient(45deg,#fbfcfd,#fbfcfd 6px,#f4f6f8 6px,#f4f6f8 12px);}
+.exam-board .col-rz{position:absolute;right:-3px;top:0;width:7px;height:100%;cursor:col-resize;z-index:6;}
+.exam-board .col-rz:hover{background:rgba(24,95,165,.28);}
+.exam-board .row-rz{position:absolute;left:0;bottom:-2px;width:100%;height:5px;cursor:row-resize;z-index:5;}
+.exam-board .row-rz:hover{background:rgba(24,95,165,.28);}
+.board-tools{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11px;color:#64748b;padding:4px 10px 8px;}
+.board-tools button{cursor:pointer;border:1px solid var(--border);background:#fff;border-radius:4px;padding:0 6px;line-height:18px;color:#334155;}
+.board-tools button:hover{background:#f1f5f9;}
+.board-tools .tip{margin-left:auto;color:#94a3b8;}
 .st-grid{display:grid;grid-template-columns:16px 1fr 46px 36px 36px 30px;gap:6px;align-items:center;padding:5px 6px;border:1px solid var(--border);border-left:4px solid #ccc;border-radius:7px;margin-bottom:6px;}
 .st-grid.off{opacity:.45;}
 .st-grid input[type=number],.st-grid input[type=text]{width:100%;padding:3px 5px;font-size:12px;text-align:center;}
@@ -2635,16 +2643,31 @@ const Exam = {
               （<b>单击选中</b>（Shift+单击连选一片，点空白取消）／<b>双击格子</b>或按 Enter 编辑／方向键换格·数字键 1-5 直接排站·Delete 清空／Ctrl+C·X·V 复制剪切粘贴；冲突只标红不打断）
             </span>
           </h3>
-          <div class="exam-board" tabindex="0" @keydown="onBoardKey" @click="clearFocus">
+          <div class="board-tools" v-if="result">
+            <span>行高</span>
+            <button @click="adjBw('rowH',-2)" title="减小行高">−</button>
+            <button @click="adjBw('rowH',2)" title="增大行高">＋</button>
+            <span>字号</span>
+            <button @click="adjBw('font',-1)" title="减小字号">−</button>
+            <button @click="adjBw('font',1)" title="增大字号">＋</button>
+            <button @click="resetBw" title="恢复默认列宽/行高/字号">重置布局</button>
+            <span class="tip">拖动表头右缘改列宽 · 拖动考生姓名行底缘改行高 · 设置自动保存到本机</span>
+          </div>
+          <div class="exam-board" tabindex="0" @keydown="onBoardKey" @click="clearFocus" :style="boardCssVars">
             <table>
+              <colgroup>
+                <col :style="{width:bw.name+'px'}"/>
+                <col v-for="i in (result?result.ticks:0)" :key="'cg'+i" :style="{width:bw.tick+'px'}"/>
+                <col :style="{width:bw.done+'px'}"/>
+              </colgroup>
               <thead><tr>
-                <th class="sortable" :class="{on:boardGradeSort!==0}" style="position:sticky;left:0;z-index:4;text-align:left;min-width:150px" @click="sortBoardGrade" title="按年级排序：一年级 → 二年级 → 三年级，再点反向，第三次恢复原顺序">考生 / 组别<span class="sort-mark">{{ boardGradeSort===1?'↑':boardGradeSort===-1?'↓':'↕' }}</span></th>
-                <th v-for="i in (result?result.ticks:0)" :key="'h'+i">{{timeSlot(i-1)}}</th>
-                <th>已考站</th>
+                <th class="sortable" :class="{on:boardGradeSort!==0}" style="position:sticky;left:0;z-index:4;text-align:left" @click="sortBoardGrade" title="按年级排序：一年级 → 二年级 → 三年级，再点反向，第三次恢复原顺序">考生 / 组别<span class="sort-mark">{{ boardGradeSort===1?'↑':boardGradeSort===-1?'↓':'↕' }}</span><span class="col-rz" @mousedown.stop.prevent="colDragStart('name',$event)" @click.stop title="拖动调整「考生 / 组别」列宽"></span></th>
+                <th v-for="i in (result?result.ticks:0)" :key="'h'+i">{{timeSlot(i-1)}}<span class="col-rz" @mousedown.stop.prevent="colDragStart('tick',$event)" @click.stop title="拖动调整时间列宽（所有时间列等宽）"></span></th>
+                <th>已考站<span class="col-rz" @mousedown.stop.prevent="colDragStart('done',$event)" @click.stop title="拖动调整「已考站」列宽"></span></th>
               </tr></thead>
               <tbody>
                 <tr v-for="(row,ri) in boardRows" :key="row.sid">
-                  <td class="name">{{row.name}}<span class="g">{{row.grade}}</span></td>
+                  <td class="name">{{row.name}}<span class="g">{{row.grade}}</span><span class="row-rz" @mousedown.stop.prevent="rowDragStart($event)" title="拖动调整所有数据行行高"></span></td>
                   <td v-for="c in row.cells" :key="'c'+c.t0" :colspan="c.span"
                       :class="[c.empty?'empty':'cell', {editable:step===4, sel:isSel(row,c), selr:step===4&&inRange(ri,c), bad:step===4&&c.bad,
                         dragging:dragSeg&&c.seg&&dragSeg===c.seg}]"
@@ -3026,6 +3049,58 @@ const Exam = {
     const stuGradeSort = ref(0), boardGradeSort = ref(0);
     function sortStuGrade() { stuGradeSort.value = stuGradeSort.value === 1 ? -1 : (stuGradeSort.value === -1 ? 0 : 1); }
     function sortBoardGrade() { boardGradeSort.value = boardGradeSort.value === 1 ? -1 : (boardGradeSort.value === -1 ? 0 : 1); }
+
+    // ---- 考务草稿表格布局：列宽 / 行高 / 字号，持久化到 localStorage ----
+    const BW_KEY = 'emu-exam-board-layout';
+    const bwDefault = { name: 150, tick: 78, done: 64, rowH: 30, font: 12 };
+    const bw = reactive({ ...bwDefault });
+    try {
+      const saved = JSON.parse(localStorage.getItem(BW_KEY) || 'null');
+      if (saved && typeof saved === 'object') {
+        ['name','tick','done','rowH','font'].forEach(k => {
+          if (typeof saved[k] === 'number' && isFinite(saved[k])) bw[k] = saved[k];
+        });
+      }
+    } catch (e) {}
+    function saveBw() { try { localStorage.setItem(BW_KEY, JSON.stringify({ ...bw })); } catch (e) {} }
+    const boardCssVars = computed(() => ({ '--brh': bw.rowH + 'px', '--bfs': bw.font + 'px' }));
+    function adjBw(key, d) {
+      const lim = { name:[80,360], tick:[42,220], done:[44,240], rowH:[20,72], font:[10,18] }[key];
+      if (!lim) return;
+      bw[key] = Math.min(lim[1], Math.max(lim[0], bw[key] + d));
+      saveBw();
+    }
+    function resetBw() { Object.assign(bw, bwDefault); saveBw(); }
+    let _colDrag = null, _rowDrag = null;
+    function colDragStart(which, e) {
+      _colDrag = { which, x: e.clientX, w: bw[which] };
+      window.addEventListener('mousemove', colDragMove);
+      window.addEventListener('mouseup', colDragEnd);
+    }
+    function colDragMove(e) {
+      if (!_colDrag) return;
+      const lim = { name:[80,360], tick:[42,220], done:[44,240] }[_colDrag.which];
+      bw[_colDrag.which] = Math.min(lim[1], Math.max(lim[0], _colDrag.w + e.clientX - _colDrag.x));
+    }
+    function colDragEnd() {
+      if (_colDrag) { saveBw(); _colDrag = null; }
+      window.removeEventListener('mousemove', colDragMove);
+      window.removeEventListener('mouseup', colDragEnd);
+    }
+    function rowDragStart(e) {
+      _rowDrag = { y: e.clientY, h: bw.rowH };
+      window.addEventListener('mousemove', rowDragMove);
+      window.addEventListener('mouseup', rowDragEnd);
+    }
+    function rowDragMove(e) {
+      if (!_rowDrag) return;
+      bw.rowH = Math.min(72, Math.max(20, _rowDrag.h + e.clientY - _rowDrag.y));
+    }
+    function rowDragEnd() {
+      if (_rowDrag) { saveBw(); _rowDrag = null; }
+      window.removeEventListener('mousemove', rowDragMove);
+      window.removeEventListener('mouseup', rowDragEnd);
+    }
     // 只重排显示顺序；数组元素仍是同一批对象，勾选/站点选择写回原始行。
     const sortedStuRows = computed(() => {
       if (!stuGradeSort.value) return stuRows.value;
@@ -3833,6 +3908,7 @@ const Exam = {
       result, busy, dirty, step,
       stuRows, outCount, countOf, needOf, totalStationVisits, peakNeed, teacherUsed, endTime,
       capText, capAlt, boardRows, boardGradeSort, sortBoardGrade, stuGradeSort, sortStuGrade, sortedStuRows, timeSlot, hhmm, dutyTime, stName, stLoc, stColor, stColorOf, roomName, roomLabel,
+      bw, boardCssVars, adjBw, resetBw, colDragStart, rowDragStart,
       loadPlans, openPlan, back, doCreate, delPlan, goStep, genDefault, regen, onAutoScale, onTickChange, isAdmin: useIsAdmin(),
       bump, setColor, onAlignChange, isLeave, toggleT, toggleSt, allOut, onOutChange, saveDraft, publish, exportCsv, exportXlsx, refreshDuties,
       cellEdit, dragSeg, selRange, isSel, inRange, clearFocus, deleteRange, isEditing, pickCell, openCellPop, onCellStation, onCellRoom, onCellStart, deleteCellSeg,
