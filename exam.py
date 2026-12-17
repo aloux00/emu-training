@@ -1226,11 +1226,22 @@ def _hist_score(h):
     return max(5, score)
 
 
+def _flag_on(v):
+    """SQLite 读回的布尔可能是 0/1 或 False/True；空值按「开启」兼容旧数据。"""
+    return v is None or bool(v)
+
+
+def _proctor_candidates(s):
+    """技能考核可选考官：启用的、标记「可监考」的老师（其余能力标记不参与考试）。"""
+    return [t for t in s.exec(select(models.Teacher)).all()
+            if _flag_on(getattr(t, "enabled", True)) and _flag_on(getattr(t, "can_proctor", True))]
+
+
 def _teacher_pool(s, p, picked=None):
     """可选监考老师：勾选范围内、当天没请假的；带历史负担 load（越轻越先派）。"""
     hist = _teacher_history(s, exclude_pid=(p.id if p else 0))
     out = []
-    for t in s.exec(select(models.Teacher)).all():
+    for t in _proctor_candidates(s):
         if picked is not None and t.id not in picked:
             continue
         if p and p.exam_date and p.exam_date in (t.leave_dates or ""):
@@ -1253,7 +1264,7 @@ def teacher_load(plan_id: int = 0, s: Session = Depends(_session), _=Depends(aut
         for st in s.exec(select(models.ExamStation).where(models.ExamStation.plan_id == plan_id)).all():
             st_names[int(st.seq)] = st.name
     out = []
-    for t in s.exec(select(models.Teacher)).all():
+    for t in _proctor_candidates(s):
         h = hist.get(int(t.id)) or {}
         months = []
         for ym in sorted(h.get("months", {}).keys(), reverse=True)[:6]:

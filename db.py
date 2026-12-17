@@ -335,6 +335,16 @@ def _migrate():
                 if "todo_base_url" in rcols:
                     cur.execute("ALTER TABLE remindersent DROP COLUMN todo_base_url")
                 cur.execute("PRAGMA user_version=11")
+            # 一次性迁移 v12：教师「可监考」标记（技能考核考官名单只显示这部分老师）
+            # 默认 1 保持既有行为不变，由管理员逐个或批量取消；取消不影响历史考核的监考记录。
+            cur.execute("PRAGMA user_version")
+            ver = (cur.fetchone() or [0])[0] or 0
+            if ver < 12:
+                cur.execute("PRAGMA table_info(teacher)")
+                tcols = [r[1] for r in cur.fetchall()]
+                if "can_proctor" not in tcols:
+                    cur.execute("ALTER TABLE teacher ADD COLUMN can_proctor INTEGER NOT NULL DEFAULT 1")
+                cur.execute("PRAGMA user_version=12")
             conn.commit()
     except Exception as e:
         # fail-fast：迁移失败绝不能带病启动——残缺 schema 会让后续请求随机 500，

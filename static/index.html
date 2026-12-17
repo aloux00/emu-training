@@ -478,25 +478,27 @@ const Teachers = {
       <button class="btn btn-ghost" @click="dl('teachers/export','教师名单.xlsx')" title="导出当前全部教师为 Excel">导出 Excel</button>
       <button v-if="hasSel" class="btn btn-ghost" @click="batchToggle(true)">启用选中（{{ sel.length }}）</button>
       <button v-if="hasSel" class="btn btn-ghost" style="color:#b54708;border-color:#b54708" @click="batchToggle(false)">停用选中（{{ sel.length }}）</button>
+      <button v-if="hasSel" class="btn btn-ghost" style="color:#185FA5;border-color:#185FA5" @click="batchProctor(true)">设为可监考（{{ sel.length }}）</button>
+      <button v-if="hasSel" class="btn btn-ghost" style="color:#185FA5;border-color:#185FA5" @click="batchProctor(false)">取消可监考（{{ sel.length }}）</button>
       <button v-if="hasSel" class="btn btn-ghost" style="color:#c0392b;border-color:#c0392b" @click="delSel">删除选中（{{ sel.length }}）</button>
-      <span class="muted" style="font-size:12px">提示：新增/导入教师后，可用工号登录（初始密码 123456）；停用的教师不参与排课、不出现在选择名单，历史课表不受影响</span>
+      <span class="muted" style="font-size:12px">提示：新增/导入教师后，可用工号登录（初始密码 123456）；停用的教师不参与排课、不出现在选择名单，历史课表不受影响；「可监考」只控制技能考核考官名单</span>
     </div>
     <div class="muted" v-if="msg" :style="{color: msgOk?'#1a7f37':'#c0392b', margin:'4px 2px 10px'}">{{ msg }}</div>
     <div class="selbar" v-if="hasSel">已选 <b>{{ sel.length }}</b> 名教师 <a @click="clearSel" style="margin-left:auto">清除选择</a></div>
     <table>
       <thead><tr>
         <th class="chk" v-if="isAdmin"><input type="checkbox" name="tea-sel-all" :checked="allSel" @change="toggleAll($event)" title="全选 / 取消全选"/></th>
-        <th>工号</th><th>姓名</th><th>别名</th><th>可讲课</th><th>可主阅</th><th>可评审</th><th>可指导</th><th>请假日期</th><th>手机号</th><th>状态</th><th>操作</th></tr></thead>
+        <th>工号</th><th>姓名</th><th>别名</th><th>可讲课</th><th>可主阅</th><th>可评审</th><th>可指导</th><th>可监考</th><th>请假日期</th><th>手机号</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>
         <tr v-for="t in list" :key="t.id" :class="{picked: isSel(t.id)}" :style="t.enabled===false?'opacity:.55':''">
           <td class="chk" v-if="isAdmin"><input type="checkbox" :name="'tea-sel-'+t.id" :value="t.id" v-model="sel"/></td>
           <td>{{ t.emp_id }}</td><td>{{ t.name }}</td><td>{{ t.aliases||'-' }}</td>
-          <td>{{ t.can_teach?'是':'否' }}</td><td>{{ t.can_main_read?'是':'否' }}</td><td>{{ t.can_review?'是':'否' }}</td><td>{{ t.can_mentor?'是':'否' }}</td>
+          <td>{{ t.can_teach?'是':'否' }}</td><td>{{ t.can_main_read?'是':'否' }}</td><td>{{ t.can_review?'是':'否' }}</td><td>{{ t.can_mentor?'是':'否' }}</td><td>{{ t.can_proctor===false?'否':'是' }}</td>
           <td>{{ t.leave_dates||'-' }}</td><td>{{ t.phone||'-' }}</td>
           <td><span class="tag" :style="t.enabled===false?'background:#f2f4f7;color:#667085':'background:#ecfdf3;color:#1a7f37'">{{ t.enabled===false?'停用':'启用' }}</span></td>
           <td><a @click="openEdit(t)">编辑</a> <a @click="toggleOne(t)">{{ t.enabled===false?'启用':'停用' }}</a> <a v-if="isAdmin" @click="del(t)">删除</a></td>
         </tr>
-        <tr v-if="!list.length"><td :colspan="isAdmin?12:11" class="muted">还没有教师，可「新增教师」或导入 Excel 名单。</td></tr>
+        <tr v-if="!list.length"><td :colspan="isAdmin?13:12" class="muted">还没有教师，可「新增教师」或导入 Excel 名单。</td></tr>
       </tbody>
     </table>
     <div v-if="show" class="dialog-mask" @click.self="show=false">
@@ -511,6 +513,7 @@ const Teachers = {
           <span><input type="checkbox" v-model="form.can_main_read"/> 可主阅</span>
           <span><input type="checkbox" v-model="form.can_review"/> 可评审</span>
           <span><input type="checkbox" v-model="form.can_mentor"/> 可指导</span>
+          <span><input type="checkbox" v-model="form.can_proctor"/> 可监考（技能考核考官名单）</span>
         </label></div>
         <div class="field"><label>请假日期(逗号分隔, 如 2026-11-10)</label><input class="input" v-model="form.leave_dates"/></div>
         <div class="field"><label>手机号(钉钉绑定号, 用于自动待办提醒, 可空)</label><input class="input" v-model="form.phone" maxlength="11"/></div>
@@ -526,7 +529,7 @@ const Teachers = {
     const sel = ref([]);
     const hasSel = computed(() => sel.value.length > 0);
     const allSel = computed(() => list.value.length > 0 && sel.value.length === list.value.length);
-    const form = reactive({ id:null, emp_id:'', name:'', aliases:'', can_teach:true, can_main_read:true, can_review:true, can_mentor:true, leave_dates:'', phone:'', enabled:true });
+    const form = reactive({ id:null, emp_id:'', name:'', aliases:'', can_teach:true, can_main_read:true, can_review:true, can_mentor:true, can_proctor:true, leave_dates:'', phone:'', enabled:true });
     function load() {
       http.get('/teachers').then(r => {
         list.value = r.data;
@@ -547,8 +550,8 @@ const Teachers = {
         sel.value = []; load();
       }).catch(e => { msgOk.value = false; msg.value = '批量删除失败：' + ((e.response && e.response.data.detail) || e.message); });
     }
-    function openAdd() { editing.value=false; Object.assign(form,{id:null,emp_id:'',name:'',aliases:'',can_teach:true,can_main_read:true,can_review:true,can_mentor:true,leave_dates:'',phone:'',enabled:true}); show.value=true; }
-    function openEdit(t) { editing.value=true; Object.assign(form, JSON.parse(JSON.stringify(t))); show.value=true; }
+    function openAdd() { editing.value=false; Object.assign(form,{id:null,emp_id:'',name:'',aliases:'',can_teach:true,can_main_read:true,can_review:true,can_mentor:true,can_proctor:true,leave_dates:'',phone:'',enabled:true}); show.value=true; }
+    function openEdit(t) { editing.value=true; Object.assign(form, JSON.parse(JSON.stringify(t))); form.can_proctor = t.can_proctor !== false; show.value=true; }
     function save() {
       if (form.phone && !/^1\d{10}$/.test(form.phone)) { alert('手机号应为 11 位数字（钉钉绑定号）'); return; }
       const data = JSON.parse(JSON.stringify(form));
@@ -572,6 +575,15 @@ const Teachers = {
       if (!to && !confirm('确认停用以下 ' + sel.value.length + ' 名教师？\n\n' + names.slice(0, 8).join('、') + (names.length > 8 ? ' 等' : '') + '\n\n停用后不参与自动排课、不出现在人员选择名单；历史课表不受影响，可随时再启用。')) return;
       http.post('/teachers/batch-toggle', { ids: sel.value, enabled: to }).then(r => {
         msgOk.value = true; msg.value = '已' + what + ' ' + r.data.count + ' 名教师';
+        sel.value = []; load();
+      }).catch(e => { msgOk.value = false; msg.value = what + '失败：' + ((e.response && e.response.data.detail) || e.message); });
+    }
+    function batchProctor(can) {
+      const what = can ? '设为可监考' : '取消可监考';
+      const names = list.value.filter(t => sel.value.includes(t.id)).map(t => t.name);
+      if (!can && !confirm('确认取消以下 ' + sel.value.length + ' 名教师的「可监考」？\n\n' + names.slice(0, 8).join('、') + (names.length > 8 ? ' 等' : '') + '\n\n他们将从技能考核考官名单中移除；已排的历史监考记录不受影响，可随时恢复。')) return;
+      http.post('/teachers/batch-proctor', { ids: sel.value, can_proctor: can }).then(r => {
+        msgOk.value = true; msg.value = what + ' ' + r.data.count + ' 名教师';
         sel.value = []; load();
       }).catch(e => { msgOk.value = false; msg.value = what + '失败：' + ((e.response && e.response.data.detail) || e.message); });
     }
@@ -2668,7 +2680,7 @@ const Exam = {
                 <b v-if="d.short" style="color:#c0392b">（缺人）</b>
                 <div v-if="dutyEdit===i" class="duty-pop" @click.stop>
                   <div class="dp-hd">{{stName(d.station_seq)}} {{dutyTime(d)}} · 需 {{needOfSeq(d.station_seq)}} 人（可多选）</div>
-                  <label v-for="t in teachers" :key="'dp'+t.id"
+                  <label v-for="t in proctorTeachers" :key="'dp'+t.id"
                     :class="{off:(dutyClash(d,t.id)||isLeave(t)||!pickedT.includes(t.id))&&!dutyHas(d,t.id)}">
                     <input type="checkbox" :name="'duty-'+i+'-'+t.id" :checked="dutyHas(d,t.id)"
                       :disabled="(dutyClash(d,t.id)||isLeave(t)||!pickedT.includes(t.id))&&!dutyHas(d,t.id)"
@@ -2759,7 +2771,7 @@ const Exam = {
                 <a class="lnk" @click="tPickSeq = (tPickSeq===s.seq?0:s.seq)">{{tPickSeq===s.seq?'收起 ▲':'手动指定 ▼'}}</a>
               </div>
               <div v-if="tPickSeq===s.seq" class="tea-chips">
-                <span class="chip" v-for="t in teachers" :key="'tc'+s.seq+'-'+t.id"
+                <span class="chip" v-for="t in proctorTeachers" :key="'tc'+s.seq+'-'+t.id"
                   :class="{on:stTids(s).includes(t.id), dim:!pickedT.includes(t.id)||isLeave(t)}"
                   :title="tTip(t)" @click="toggleStTeacher(s,t)">{{t.name}}<i v-if="t.recent90" class="h">监{{t.recent90}}</i></span>
               </div>
@@ -2795,7 +2807,7 @@ const Exam = {
               考官默认按<b>近期监考少优先</b>派；点每站「手动指定」可把该站考官固定下来，改完只重算监考、不重排考生。
             </p>
           </div>
-          <h3 style="border-top:1px solid var(--border)">考官名单（已选 {{pickedT.length}}/{{teachers.length}}）</h3>
+          <h3 style="border-top:1px solid var(--border)">考官名单（已选 {{pickedT.length}}/{{proctorTeachers.length}}）</h3>
           <div class="tea-list">
             <div class="tea-row" v-for="t in tload" :key="'tl'+t.id" :class="{on:pickedT.includes(t.id)}">
               <label class="tea-main">
@@ -2817,6 +2829,7 @@ const Exam = {
           <p class="muted" style="font-size:11px;line-height:1.6;margin:6px 12px 10px">
             名单按推荐度排序：<b>推荐</b>=近期没监考过，<b>可派</b>=有少量历史，<b>近期忙</b>=近 3 个月监考多（系统派单时自动排后）。
             每行下方列出该考官历史上监考的月份及考站；「手动指定」可把某位考官固定到某个考站。
+            名单来自「教师管理」中勾选了<b>可监考</b>的老师；如需增减，请到教师管理页修改后重新打开本考核。
           </p>
         </div>
 
@@ -2882,6 +2895,8 @@ const Exam = {
   setup() {
     const view = ref('list'), creating = ref(false), plans = ref([]), cur = ref(null);
     const teachers = ref([]), students = ref([]), pickedT = ref([]);
+    // teachers 保留全量（历史监考姓名要能查到）；可选考官只取「启用 + 可监考」的人。
+    const proctorTeachers = computed(() => teachers.value.filter(t => t.enabled !== false && t.can_proctor !== false));
     const tload = ref([]), tPickSeq = ref(0);   // 考官名单（含历史监考/推荐权重）
     const result = ref(null), busy = ref(false), dirty = ref(false), step = ref(1);
     const editing = ref(null), pubReport = ref(null);
@@ -3068,7 +3083,7 @@ const Exam = {
                    http.get('/exam/teacher-load?plan_id=' + id)]).then(rs => {
         cur.value = rs[0].data;
         if (cur.value.plan.expand_penalty == null) cur.value.plan.expand_penalty = 20;
-        teachers.value = rs[1].data;
+        teachers.value = rs[1].data || [];
         students.value = rs[2].data;
         tload.value = (rs[3].data && rs[3].data.teachers) || [];
         const byId = {}; tload.value.forEach(x => byId[x.id] = x);
@@ -3077,7 +3092,7 @@ const Exam = {
           t.recent90 = h.recent90; t.total = h.total; t.score = h.score; t.months = h.months;
         });
         tPickSeq.value = 0;
-        pickedT.value = teachers.value.filter(t => !(t.leave_dates || '').includes(cur.value.plan.exam_date)).map(t => t.id);
+        pickedT.value = proctorTeachers.value.filter(t => !(t.leave_dates || '').includes(cur.value.plan.exam_date)).map(t => t.id);
         rebuildStuRows();
         const saved = cur.value.slots || [];
         if (saved.length) {
@@ -3771,7 +3786,7 @@ const Exam = {
     function message(msg) { alert(msg); }
 
     onMounted(loadPlans);
-    return { view, creating, plans, cur, form, teachers, students, pickedT, tload, tPickSeq, tName, tBadge, tTip, stTids, toggleStTeacher, nowOf,
+    return { view, creating, plans, cur, form, teachers, proctorTeachers, students, pickedT, tload, tPickSeq, tName, tBadge, tTip, stTids, toggleStTeacher, nowOf,
       dutyEdit, dutyLock, needOfSeq, dutyHas, dutyClash, toggleDutyTeacher, recomputeDuties,
       result, busy, dirty, step,
       stuRows, outCount, countOf, needOf, totalStationVisits, peakNeed, teacherUsed, endTime,
