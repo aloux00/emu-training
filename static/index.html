@@ -158,6 +158,13 @@ select.input{padding:6px 8px;height:auto;min-height:38px;line-height:1.35;}
 .exam-side{flex-shrink:0;width:400px;}
 .exam-side.mid{width:330px;}
 .exam-side.narrow{width:290px;}
+/* 第4步：草稿表格占满上方整宽，监考表格在左下，发布卡片在右下 */
+.exam-flex.s4{display:grid;grid-template-columns:1fr 400px;grid-template-areas:"stat stat" "board board" "duty side";gap:12px;align-items:start;}
+.exam-flex.s4 .exam-main{display:contents;}
+.exam-flex.s4 .exam-main>.stat-line{grid-area:stat;margin-bottom:0;}
+.exam-flex.s4 .exam-main>.exam-board-card{grid-area:board;margin-bottom:0;}
+.exam-flex.s4 .exam-main>.exam-duty-card{grid-area:duty;margin-bottom:0;}
+.exam-flex.s4>.exam-side{grid-area:side;width:auto;}
 .sidebar-mask{display:none;}
 @media (max-width:768px){
   .sidebar{position:fixed;left:0;top:0;bottom:0;transform:translateX(-100%);transition:transform .2s;z-index:200;width:200px;margin-left:0;}
@@ -171,7 +178,9 @@ select.input{padding:6px 8px;height:auto;min-height:38px;line-height:1.35;}
   .stat-grid{grid-template-columns:repeat(2,1fr);}
   .topbar{padding:0 12px;}
   .exam-flex{flex-direction:column;}
-  .exam-side,.exam-side.narrow,.exam-side.mid{width:auto;}
+  .exam-flex.s4{display:flex;flex-direction:column;}
+  .exam-flex.s4 .exam-main{display:flex;flex-direction:column;}
+  .exam-side,.exam-side.narrow,.exam-side.mid,.exam-flex.s4>.exam-side{width:auto;}
   .card{overflow-x:auto;}
   .sidebar-mask{display:block;position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:150;}
   .topbar .user{font-size:12px;}
@@ -2639,8 +2648,8 @@ const Exam = {
     </div>
 
     <!-- ---------- 第 2/3/4 步 ---------- -->
-    <div v-if="step>1" class="exam-flex">
-      <div style="flex:1;min-width:0">
+    <div v-if="step>1" class="exam-flex" :class="{s4:step===4}">
+      <div class="exam-main" style="flex:1;min-width:0">
         <div class="stat-line" v-if="result">
           <span><b>{{outCount}}</b>名考生</span>
           <span><b>{{result.ticks}}</b>格 / <b>{{result.makespan}}</b>分钟</span>
@@ -2654,7 +2663,7 @@ const Exam = {
         </div>
         <div class="stat-line" v-else><span class="muted">还没有草稿：在右侧点「生成考务草稿」。</span></div>
 
-        <div class="card">
+        <div class="card exam-board-card">
           <h3>考务安排草稿
             <span v-if="step===4" class="muted" style="font-weight:400;font-size:12px">
               （<b>单击选中</b>（Shift+单击连选一片，点空白取消）／<b>双击格子</b>或按 Enter 编辑／方向键换格·数字键 1-5 直接排站·Delete 清空／Ctrl+C·X·V 复制剪切粘贴；冲突只标红不打断）
@@ -2737,7 +2746,7 @@ const Exam = {
           </div>
         </div>
 
-        <div class="card">
+        <div class="card exam-duty-card">
           <h3>监考安排（{{cur.plan.duty_min?'按 '+cur.plan.duty_min+' 分钟轮换':'整场不换人'}}）</h3>
           <div class="duty-tools" v-if="result && result.duties.length">
             <button :class="{dis:!dutyFocusSel}" @click="dutyCopy">复制</button>
