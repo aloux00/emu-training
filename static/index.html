@@ -2575,9 +2575,10 @@ const Exam = {
           <span class="muted" style="font-weight:400;font-size:12px">{{outCount}}/{{stuRows.length}} 人参加</span>
           <button class="btn btn-ghost sm" @click="allOut(true)">全选</button>
           <button class="btn btn-ghost sm" @click="allOut(false)">清空</button>
+          <button class="btn btn-ghost sm" @click="sortStuGrade" title="按年级排序：一年级→二年级→三年级，再点反向，第三次恢复原顺序">按年级排序 {{ stuGradeSort===1?'↑':stuGradeSort===-1?'↓':'↕' }}</button>
         </h3>
         <div style="padding:8px 12px;max-height:62vh;overflow:auto">
-          <div v-for="r in stuRows" :key="r.student_id" class="stu-row">
+          <div v-for="r in sortedStuRows" :key="r.student_id" class="stu-row">
             <label><input type="checkbox" :name="'stu-out-'+r.student_id" v-model="r.is_out" @change="onOutChange(r)"/> <span :style="r.is_out?'':'color:#94a3b8'">{{r.name}}</span></label>
             <span class="grp">{{r.grade}}</span>
             <span class="mini-st">
@@ -3018,10 +3019,18 @@ const Exam = {
       return hhmm(a) + ' – ' + hhmm(b);
     };
 
-    // 考生表首列排序：0=原始勾选顺序，1=一年级→三年级，-1=反向；只改显示顺序，不动排程数据。
-    const boardGradeSort = ref(0);
+    // 年级排序：0=原始顺序，1=一年级→三年级，-1=反向。选考生列表与轮转表共用 gradeRank。
     const gradeRank = g => ({'一年级':1, '二年级':2, '三年级':3}[g] || 9);
+    const gradeCmp = (a, b, sign) => (gradeRank(a.grade) - gradeRank(b.grade)) * sign
+      || String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
+    const stuGradeSort = ref(0), boardGradeSort = ref(0);
+    function sortStuGrade() { stuGradeSort.value = stuGradeSort.value === 1 ? -1 : (stuGradeSort.value === -1 ? 0 : 1); }
     function sortBoardGrade() { boardGradeSort.value = boardGradeSort.value === 1 ? -1 : (boardGradeSort.value === -1 ? 0 : 1); }
+    // 只重排显示顺序；数组元素仍是同一批对象，勾选/站点选择写回原始行。
+    const sortedStuRows = computed(() => {
+      if (!stuGradeSort.value) return stuRows.value;
+      return stuRows.value.slice().sort((a, b) => gradeCmp(a, b, stuGradeSort.value));
+    });
 
     const boardRows = computed(() => {
       const R = result.value, C = cur.value;
@@ -3059,10 +3068,7 @@ const Exam = {
         out.push({ sid: r.student_id, name: r.name, grade: r.grade, cells: cells,
           done: segs.length ? segs.map(s => s.station_seq).join('·') : '-' });
       });
-      if (boardGradeSort.value) {
-        out.sort((a, b) => (gradeRank(a.grade) - gradeRank(b.grade)) * boardGradeSort.value
-          || String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN'));
-      }
+      if (boardGradeSort.value) out.sort((a, b) => gradeCmp(a, b, boardGradeSort.value));
       return out;
     });
 
@@ -3826,7 +3832,7 @@ const Exam = {
       dutyEdit, dutyLock, needOfSeq, dutyHas, dutyClash, toggleDutyTeacher, recomputeDuties,
       result, busy, dirty, step,
       stuRows, outCount, countOf, needOf, totalStationVisits, peakNeed, teacherUsed, endTime,
-      capText, capAlt, boardRows, boardGradeSort, sortBoardGrade, timeSlot, hhmm, dutyTime, stName, stLoc, stColor, stColorOf, roomName, roomLabel,
+      capText, capAlt, boardRows, boardGradeSort, sortBoardGrade, stuGradeSort, sortStuGrade, sortedStuRows, timeSlot, hhmm, dutyTime, stName, stLoc, stColor, stColorOf, roomName, roomLabel,
       loadPlans, openPlan, back, doCreate, delPlan, goStep, genDefault, regen, onAutoScale, onTickChange, isAdmin: useIsAdmin(),
       bump, setColor, onAlignChange, isLeave, toggleT, toggleSt, allOut, onOutChange, saveDraft, publish, exportCsv, exportXlsx, refreshDuties,
       cellEdit, dragSeg, selRange, isSel, inRange, clearFocus, deleteRange, isEditing, pickCell, openCellPop, onCellStation, onCellRoom, onCellStart, deleteCellSeg,
